@@ -557,15 +557,16 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
 
 ### 16.7 Pakiet tygodniowy — 3 pliki w jednym liście (5.7.1)
 
-`raporty = "pakiet"` wysyła raz w tygodniu (dzień `dzien_tygodnia`, godzina `godzina`) **jeden list z trzema plikami PDF**:
+`raporty = "pakiet"` wysyła raz w tygodniu (dzień `dzien_tygodnia`, godzina `godzina`) **jeden list z trzema plikami PDF i — od 5.7.2 — kopią bazy danych (razem 4 pliki)**:
 
 | Plik | Zawartość | Przykład (dane testowe, 109 dni) |
 |---|---|---|
 | `raporty-caly-okres-dzien-po-dniu-<od>_<do>.pdf` | cały okres od pierwszego wpisu do dnia wysyłki, **raport dzienny za raportem dziennym** (zestawienie i klikalny spis na początku) — najbardziej szczegółowy | 280 stron, 1,7 MB |
 | `raporty-caly-okres-tydzien-po-tygodniu-<od>_<do>.pdf` | cały okres, **raporty tygodniowe** pn–nd po kolei | 79 stron, 0,7 MB |
 | `raporty-ostatni-tydzien-dzien-po-dniu-<od>_<do>.pdf` | **ostatnie 7 dni** kończące się w dniu wysyłki (przy wysyłce w niedzielę: pn–nd), dzień po dniu | 20 stron, 0,14 MB |
+| `karmienia-kopia-<RRRR-MM-DD-GG-MM>.csv` (od 5.7.2) | **kopia bazy danych**: cały plik `karmienia.csv` w chwili wysyłki, bajt w bajt taki sam jak `GET /export.csv` (przy MySQL — eksport tabeli w tym samym formacie). Służy jako kopia zapasowa: przywrócenie przez wgranie pliku jako `panel-data/karmienia.csv` (cPanel) albo przez `POST /api/upload-data` / import na stronie | 3749 wierszy, 118 KB |
 
-- Treść listu: „Ten tydzień w skrócie” (karmienia, butelki, pieluchy, sen, przerwy, waga) i opis każdego załącznika (zakres, liczba raportów, rozmiar). Temat: „Leśny Dziennik · Raporty z tygodnia · 30 listopada – 6 grudnia 2026”.
+- Treść listu: „Ten tydzień w skrócie” (karmienia, butelki, pieluchy, sen, przerwy, waga) i opis każdego załącznika (zakres, liczba raportów, rozmiar; przy kopii danych — liczba wierszy i chwila kopii). Temat: „Leśny Dziennik · Raporty z tygodnia · 30 listopada – 6 grudnia 2026”.
 - Pliki z całego okresu nie mają limitu długości (limit 200 dni / 60 tygodni dotyczy tylko pobierania na stronie). Rośnie on z czasem: ok. 16 KB na dzień w pliku 1; po roku list ma ok. 10–12 MB (skrzynki zwykle przyjmują do 20–25 MB). Gdy załączniki przekroczą 20 MB, w stanie wysyłki pojawi się ostrzeżenie.
 - Czas i pamięć (dane testowe 109 dni): ok. 2,5 s, 29 MB pamięci PHP.
 - Przycisk „Wyślij próbny raport teraz” przy ustawionym pakiecie wysyła cały pakiet (z dopiskiem „[próba]”); na stronie czeka na odpowiedź do 3 min.

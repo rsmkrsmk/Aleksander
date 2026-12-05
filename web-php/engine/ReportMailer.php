@@ -24,7 +24,7 @@ final class ReportMailer
     const TEST_EVERY_S = 600;       // „Wyślij próbnie” najwyżej raz na 10 min
     const SEND_WINDOW_S = 86400;    // 5.7.1: okres wysyłany tylko w ciągu 24 h od swojej chwili (bez dosyłania starych danych)
     const KINDS = ['dzien' => 'day', 'tydzien' => 'week', 'miesiac' => 'month', 'pakiet' => 'package'];
-    const KIND_NAMES = ['dzien' => 'Raport dzienny', 'tydzien' => 'Raport tygodniowy', 'miesiac' => 'Raport miesięczny', 'pakiet' => 'Pakiet 3 raportów'];
+    const KIND_NAMES = ['dzien' => 'Raport dzienny', 'tydzien' => 'Raport tygodniowy', 'miesiac' => 'Raport miesięczny', 'pakiet' => 'Pakiet: 3 raporty i kopia danych'];
 
     public static function dir(): string { return dirname(Config::dataFile()); }
     public static function cfgFile(): string { return self::dir() . '/raporty-mail.cfg'; }
@@ -44,8 +44,8 @@ adresy = "pierwszy@example.com, drugi@example.com"
 
 ; które raporty wysyłać (można kilka, po przecinku):
 ;   tydzien = poprzedni tydzień pn–nd, dzien = wczorajszy dzień, miesiac = poprzedni miesiąc
-;   pakiet  = raz w tygodniu (dzien_tygodnia, godzina) jeden list z 3 plikami: cały okres dzień po dniu,
-;             cały okres tydzień po tygodniu i ostatnie 7 dni dzień po dniu (od 5.7.1)
+;   pakiet  = raz w tygodniu (dzien_tygodnia, godzina) jeden list z 4 plikami: cały okres dzień po dniu,
+;             cały okres tydzień po tygodniu, ostatnie 7 dni dzień po dniu i kopia bazy danych CSV
 raporty = "tydzien"
 
 ; raport tygodniowy: dzień tygodnia wysyłki (1 = poniedziałek … 7 = niedziela)
@@ -189,7 +189,7 @@ CFG;
                 if ($tries > 0 && $now->getTimestamp() - (int)($prev['at'] ?? 0) < self::RETRY_AFTER_S) continue;
                 $entries ??= $repo->allEntries();
                 $res = $kind === 'pakiet'
-                    ? self::sendPackage($entries, $due['date'], $c, $now, '')
+                    ? self::sendPackage($entries, $due['date'], $c, $now, '', $repo->rawCsv())
                     : self::sendReport($entries, self::KINDS[$kind], $due['date'], $c, $now, '');
                 $st['sent'][$kind] = ['key' => $due['key'], 'ok' => $res['ok'], 'skipped' => $res['skipped'] ?? false,
                     'tries' => $tries + 1, 'at' => $now->getTimestamp(), 'msg' => $res['msg']];
@@ -214,7 +214,7 @@ CFG;
         $st['testAt'] = $now->getTimestamp(); self::saveState($st);
         if (in_array('pakiet', $c['kinds'], true)) {
             $date = $now->format('Y-m-d');
-            $res = self::sendPackage($repo->allEntries(), $date, $c, $now, '[próba] ');
+            $res = self::sendPackage($repo->allEntries(), $date, $c, $now, '[próba] ', $repo->rawCsv());
         } else {
             $date = $now->modify('-7 days')->format('Y-m-d');
             $res = self::sendReport($repo->allEntries(), 'week', $date, $c, $now, '[próba] ', true);
@@ -248,10 +248,11 @@ CFG;
      * 5.7.1: pakiet — jeden list z 3 plikami:
      *  1) cały okres od pierwszego wpisu, raport za raportem dzień po dniu (bardzo szczegółowy),
      *  2) cały okres, raport za raportem tydzień po tygodniu (pn–nd),
-     *  3) ostatnie 7 dni (kończące się w dniu wysyłki) dzień po dniu.
+     *  3) ostatnie 7 dni (kończące się w dniu wysyłki) dzień po dniu,
+     *  4) (od 5.7.2) kopia pliku danych karmienia.csv — ta sama co /export.csv (wszystkie wpisy).
      * Pliki 1 i 2 nie mają limitu długości serii (strona ma limit 200 dni / 60 tygodni tylko dla pobierania).
      */
-    private static function sendPackage(array $entries, string $date, array $c, DateTimeImmutable $now, string $prefix): array
+    private static function sendPackage(array $entries, string $date, array $c, DateTimeImmutable $now, string $prefix, string $csv = ''): array
     {
         require_once __DIR__ . '/Report.php';
         try {
@@ -270,9 +271,17 @@ CFG;
                 $s = Report::series($entries, $range, $f, $t, $now, $nights, true);
                 $pdf = Report::pdfSeries($s);
                 $name = $base . '-' . $s['from'] . '_' . $s['to'] . '.pdf';
-                $files[] = [$name, $pdf]; $total += strlen($pdf);
+                $files[] = [$name, $pdf, 'application/pdf']; $total += strlen($pdf);
                 $unit = $range === 'day' ? ['raport dzienny', 'raporty dzienne', 'raportów dziennych'] : ['raport tygodniowy', 'raporty tygodniowe', 'raportów tygodniowych'];
                 $list[] = [$label, $s['subtitle'] . ' · ' . Report::plural($s['count'], ...$unit) . ' · ' . self::size(strlen($pdf)), $name];
+            }
+            // 4) kopia bazy danych (CSV) — do odtworzenia albo importu na stronie
+            if ($csv !== '') {
+                $csvName = 'karmienia-kopia-' . $now->format('Y-m-d-H-i') . '.csv';
+                $files[] = [$csvName, $csv, 'text/csv'];
+                $total += strlen($csv);
+                $rows = max(0, substr_count(rtrim($csv, "\n"), "\n"));
+                $list[] = ['Kopia bazy danych (karmienia.csv)', Report::plural($rows, 'wiersz', 'wiersze', 'wierszy') . ' · ' . self::size(strlen($csv)) . ' · stan z ' . $now->format('d.m.Y H:i'), $csvName];
             }
             // podsumowanie w treści listu: tydzień pn–nd z dniem wysyłki (przy wysyłce w niedzielę = ostatnie 7 dni)
             $sum = Report::build($entries, 'week', $date, $now);
@@ -282,7 +291,7 @@ CFG;
             $err = self::send($c, $c['emails'], $subject, $html, $text, $files);
             $note = $total > 20 * 1024 * 1024 ? ' — uwaga: załączniki ponad 20 MB, część skrzynek może odrzucić list' : '';
             return $err === null
-                ? ['ok' => true, 'msg' => 'wysłano 3 pliki do ' . count($c['emails']) . ' ' . (count($c['emails']) === 1 ? 'adresu' : 'adresów') . ' (razem ' . self::size($total) . ')' . $note]
+                ? ['ok' => true, 'msg' => 'wysłano ' . count($files) . ' pliki do ' . count($c['emails']) . ' ' . (count($c['emails']) === 1 ? 'adresu' : 'adresów') . ' (razem ' . self::size($total) . ')' . $note]
                 : ['ok' => false, 'msg' => 'błąd wysyłki: ' . $err];
         } catch (Throwable $e) {
             error_log('Raport e-mail (pakiet): ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
@@ -343,7 +352,7 @@ CFG;
     private static function hdr(string $s): string { return preg_match('/[^\x20-\x7e]/', $s) ? '=?UTF-8?B?' . base64_encode($s) . '?=' : $s; }
 
     /** Zwraca null przy sukcesie albo opis błędu. */
-    /** $files: [[nazwa pliku, zawartość PDF], ...] */
+    /** $files: [[nazwa pliku, zawartość, typ MIME (domyślnie application/pdf)], ...] */
     public static function send(array $c, array $to, string $subject, string $html, string $text, array $files): ?string
     {
         $b1 = 'LD-' . bin2hex(random_bytes(8)); $b2 = 'LDA-' . bin2hex(random_bytes(8));
@@ -361,9 +370,10 @@ CFG;
             . "--$b2\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($text))
             . "--$b2\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($html))
             . "--$b2--\r\n";
-        foreach ($files as [$fileName, $pdf]) {
-            $body .= "--$b1\r\nContent-Type: application/pdf; name=\"$fileName\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"$fileName\"\r\n\r\n"
-                . chunk_split(base64_encode($pdf));
+        foreach ($files as $f) {
+            [$fileName, $data] = $f; $mime = $f[2] ?? 'application/pdf';
+            $body .= "--$b1\r\nContent-Type: $mime; name=\"$fileName\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"$fileName\"\r\n\r\n"
+                . chunk_split(base64_encode($data));
         }
         $body .= "--$b1--\r\n";
         if ($c['driver'] === 'smtp') return self::smtp($c, $to, self::hdr($subject), $headers, $body);
@@ -429,7 +439,7 @@ CFG;
         $wd = ['', 'w każdy poniedziałek', 'w każdy wtorek', 'w każdą środę', 'w każdy czwartek', 'w każdy piątek', 'w każdą sobotę', 'w każdą niedzielę'];
         $plans = [];
         foreach ($c['kinds'] as $k) {
-            $when = $k === 'pakiet' ? $wd[$c['weekday']] . ' o ' . $c['hour'] . ':00 — jeden list z 3 plikami: cały okres dzień po dniu, cały okres tydzień po tygodniu, ostatnie 7 dni dzień po dniu'
+            $when = $k === 'pakiet' ? $wd[$c['weekday']] . ' o ' . $c['hour'] . ':00 — jeden list z 4 plikami: cały okres dzień po dniu, cały okres tydzień po tygodniu, ostatnie 7 dni dzień po dniu i kopia bazy danych (CSV)'
                 : ($k === 'dzien' ? 'codziennie o ' . $c['hour'] . ':00 — raport z poprzedniego dnia'
                 : ($k === 'tydzien' ? $wd[$c['weekday']] . ' o ' . $c['hour'] . ':00 — raport z poprzedniego tygodnia'
                 : $c['monthday'] . '. dnia miesiąca o ' . $c['hour'] . ':00 — raport z poprzedniego miesiąca'));
