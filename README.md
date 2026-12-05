@@ -227,6 +227,7 @@ Zrzuty ekranów robi symulator LVGL (`tools/sim`, scenariusz `tools/sim5/scen_v5
 - **Raporty PDF (strona 5.6.0, 5.12.2026):** Statystyki → zakładka **Raporty** — szczegółowy PDF z jednego dnia, tygodnia (pn–nd), miesiąca albo całego okresu zapisu, pobierany od razu; zawiera wszystkie wpisy, podsumowania, wykresy, sen, wagę i noce z kamery. Opis i lista plików do wgrania: `web-php/README.md` rozdział 15. W tej wersji usunięto też przycisk Wit. D ze Statystyk.
 - **Zakres dat (strona 5.6.1):** w tej samej zakładce przełącznik „Zakres dat” — jeden PDF z raportami kolejnych dni, tygodni albo miesięcy od–do, z zestawieniem i klikalnym spisem na początku (`web-php/README.md` rozdział 15.1).
 - **Wygląd raportów (strona 5.6.2):** PDF w motywie „Leśna bajka” — papierowe tło, zielona karta tytułowa ze wzgórzami, kremowe karty, nagłówki szeryfową kursywą z listkiem (`web-php/README.md` rozdział 15.2).
+- **Wysyłka raportów e-mailem (strona 5.7.0):** raport PDF sam wychodzi na ustalone adresy (np. w poniedziałki o 7:00 za poprzedni tydzień; także dzienny lub miesięczny). Adresy i harmonogram w pliku `panel-data/raporty-mail.cfg`, opcjonalnie cron w cPanel (`web-php/README.md` rozdział 16).
 - Zmiany samej strony (wykresy, analiza) wymagają tylko aktualizacji plików na hostingu, bez wgrywania firmware. Firmware trzeba wgrać dopiero przy zmianach z folderu `v5/`.
 
 ### Aktualizacja firmware do 5.5.0 (z 5.4.x)

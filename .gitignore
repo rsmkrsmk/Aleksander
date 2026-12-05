@@ -6,3 +6,8 @@ tools/sim/glue_extract.h
 tools/sim5/test_stats
 build/
 *.raw
+
+# Wysyłka raportów e-mailem (5.7.0): ustawienia z adresami i hasłem SMTP oraz stan — tylko na hostingu
+raporty-mail.cfg
+raporty-mail.json
+raporty-mail.lock

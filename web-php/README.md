@@ -19,6 +19,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 13. [Bezpieczeństwo i czego jeszcze nie ma](#13-bezpieczeństwo-i-czego-jeszcze-nie-ma)
 14. [Zmiany 5.5.0 — poprawki z przeglądu kodu (17.11.2026)](#14-zmiany-550--poprawki-z-przeglądu-kodu-17112026)
 15. [Raporty PDF (5.6.0, 5.12.2026)](#15-raporty-pdf-560-5122026)
+16. [Cykliczna wysyłka raportów e-mailem (5.7.0)](#16-cykliczna-wysyłka-raportów-e-mailem-570)
 
 ---
 
@@ -120,7 +121,7 @@ Bez gita, przez **Menedżer plików** cPanel albo FTP. Pliki bierzesz z repo: Gi
 |---|---|
 | `web-php/ui/index.php`, `index.html`, `indexesp.html`, `app.js` | `/home/phpmapy1/public_html/` |
 | folder `web-php/ui/fonts/` (`sora.woff`, `manrope.woff`, licencje OFL; od 3.11.2026) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
-| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`) | `/home/phpmapy1/panel-engine/` |
+| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`, od 5.7.0 `ReportMailer.php` i `cron-raporty.php`) | `/home/phpmapy1/panel-engine/` |
 | folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, od 5.6.2 `gelasio-italic.ttf` i `gelasio-bolditalic.ttf` oraz licencjami; `sora-600.ttf` z 5.6.0 nie jest już potrzebny) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
 
 **NIE nadpisuj:**
@@ -172,6 +173,8 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
 | `GET /api/report?range=day\|week\|month&from=RRRR-MM-DD&to=RRRR-MM-DD` | (od 5.6.1) **seria**: jeden PDF z raportami kolejnych dni / tygodni pn–nd / miesięcy z zakresu od–do, na początku zestawienie i klikalny spis (rozdział 15.1); limit 200 dni / 60 tygodni / 36 miesięcy, inaczej `400` z opisem |
 | `GET /api/report-info?range=…&from=…&to=…` | opis serii: `subtitle`, `from`, `to` (początek pierwszego i koniec ostatniego okresu), `count` (liczba raportów), `days`, `entries`, `partial`, `file` |
+| `GET /api/report-mail` | (od 5.7.0) stan wysyłki e-mailem: `enabled`, `configured`, `recipients` (adresy z ukrytą częścią), `driver` (`mail`/`smtp`), `plans` (rodzaj, kiedy, `next`, `last`), `log` (5 ostatnich zdarzeń). Adresów nie da się tu zmienić |
+| `POST /api/report-mail-test` | (od 5.7.0) próbny raport z poprzedniego tygodnia na adresy z pliku, najwyżej raz na 10 min; `400` z opisem przy błędzie |
 | `GET /api/report-info?range=…&date=…` | krótki opis tego samego okresu dla zakładki Raporty: `subtitle` (np. „14–20 września 2026”), `from`, `to`, `days`, `entries`, `partial` (okres w toku), `file` (nazwa pliku PDF) |
 | `POST /api/entry` | nowe karmienie (`type`, `when`, `ml`, piersi) |
 | `POST /api/update-feeding` | edycja karmienia (`feedLine`, `when`, mleko) |
@@ -477,4 +480,78 @@ Od 5.6.2 PDF wygląda jak nowoczesna strona w motywie „Leśna bajka”, a dane
 - **Tabele i dziennik:** nagłówek tabeli na beżowej, zaokrąglonej belce, co drugi wiersz kremowy; dni w dzienniku wpisów na beżowej „pigułce” z listkiem; wiersze oddzielone kropkowaną linią.
 - **Czytelność:** liczby, tabele i wpisy zostają w prostym kroju **Manrope** (jak na stronie), tekst w ciemnym brązie `#33281c` na jasnym tle; szeryfowa kursywa jest tylko w tytułach i etykietach.
 - **Pliki:** zmieniony tylko `engine/ReportPdf.php`; nowe czcionki `engine/lib/tfpdf/font/unifont/gelasio-italic.ttf` i `gelasio-bolditalic.ttf` (+ `OFL-Gelasio.txt`). Plik raportu jest nieco większy (dzień ok. 50 KB, cały okres ok. 490 KB) przez rysunki na każdej stronie; czas tworzenia bez zmian.
+
+---
+
+## 16. Cykliczna wysyłka raportów e-mailem (5.7.0)
+
+Strona sama wysyła raport PDF na ustalone adresy, np. w każdy poniedziałek o 7:00 raport z poprzedniego tygodnia. List ma krótkie podsumowanie (karmienia, butelki, pieluchy, sen, średnia przerwa, waga) w stylu strony i pełny raport PDF w załączniku — taki sam jak z zakładki Raporty.
+
+### 16.1 Dlaczego ustawienia są w pliku, a nie na stronie
+
+Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stronie, każdy, kto zna jej adres, mógłby przekierować raporty o dziecku do siebie. Dlatego **adresy, rodzaj raportów i godzinę ustawia się tylko w pliku `panel-data/raporty-mail.cfg`** (katalog danych jest poza `public_html`, niedostępny z internetu). Strona tylko pokazuje stan i pozwala wysłać próbny raport na adresy z pliku.
+
+### 16.2 Włączenie krok po kroku
+
+1. Wgraj nowe pliki (rozdział 4): `panel-engine/ReportMailer.php`, `panel-engine/cron-raporty.php`, `panel-engine/api.php` oraz `public_html/index.html` i `public_html/app.js`.
+2. Otwórz stronę → Statystyki → Raporty. Przy pierwszym wejściu w `panel-data/` powstaje plik **`raporty-mail.cfg`** (wzór z opisem każdej linii, wysyłka wyłączona).
+3. W cPanel → Menedżer plików → `panel-data/raporty-mail.cfg` → Edytuj. Ustaw:
+   ```ini
+   wlaczone = 1
+   adresy = "mama@gmail.com, tata@gmail.com"
+   raporty = "tydzien"
+   dzien_tygodnia = 1
+   godzina = 7
+   ```
+   Zapisz — działa od razu (bez restartu).
+4. Na stronie (Raporty → Wysyłka e-mailem) jest teraz „włączona”, odbiorcy (część adresu ukryta) i „następny: 07.12.2026 07:00”. Kliknij **Wyślij próbny raport teraz** — przyjdzie raport z poprzedniego tygodnia z dopiskiem „[próba]” w temacie. Sprawdź też folder **Spam** i oznacz list jako „to nie spam”.
+5. **Zadanie cron (zalecane):** cPanel → Zadania Cron → Typowe ustawienia „Raz na godzinę (0 * * * *)”, polecenie:
+   ```
+   /usr/local/bin/php /home/phpmapy1/panel-engine/cron-raporty.php >/dev/null 2>&1
+   ```
+   Bez crona wysyłka i tak zadziała przy najbliższym otwarciu strony albo zapytaniu urządzenia (16.4), ale cron gwarantuje godzinę.
+
+### 16.3 Ustawienia w `raporty-mail.cfg`
+
+| Klucz | Znaczenie | Domyślnie |
+|---|---|---|
+| `wlaczone` | `1` włączona, `0` wyłączona | `0` |
+| `adresy` | odbiorcy rozdzieleni przecinkami (adresy `@example.com` z wzoru są pomijane) | — |
+| `raporty` | `tydzien` (poprzedni tydzień pn–nd), `dzien` (wczoraj), `miesiac` (poprzedni miesiąc); można kilka: `"tydzien, miesiac"` | `tydzien` |
+| `dzien_tygodnia` | dzień wysyłki raportu tygodniowego: 1 = pn … 7 = nd | `1` |
+| `dzien_miesiaca` | dzień wysyłki raportu miesięcznego: 1–28 | `1` |
+| `godzina` | godzina wysyłki (0–23), wspólna dla wszystkich | `7` |
+| `nadawca`, `nazwa_nadawcy` | adres i nazwa w polu „Od” | `raporty@phpmapy1.webd.pro`, „Leśny Dziennik” |
+| `wysylka` | `mail` (poczta hostingu, nic więcej nie trzeba) albo `smtp` (własna skrzynka) | `mail` |
+| `smtp_host`, `smtp_port`, `smtp_szyfrowanie`, `smtp_login`, `smtp_haslo` | tylko dla `smtp`: np. Gmail `smtp.gmail.com`, `465`, `ssl`, pełny adres, **hasło aplikacji** (Konto Google → Bezpieczeństwo → Hasła aplikacji; wymaga weryfikacji dwuetapowej). Port 587 → `tls` | — |
+
+**Który sposób wysyłki:** zacznij od `mail`. Jeśli listy nie dochodzą albo lądują w spamie: (a) cPanel → **Email Deliverability** (Dostarczalność e-maili) → dla domeny napraw SPF i DKIM, adres `nadawca` zostaw w domenie hostingu; (b) albo przełącz na `smtp` ze swoją skrzynką Gmail (wtedy `nadawca` = ten sam adres Gmail).
+
+### 16.4 Jak działa harmonogram
+
+- Wysyłany jest **ostatni należny okres** każdego rodzaju: raport tygodniowy w wybranym dniu i godzinie dotyczy tygodnia pn–nd **przed** tygodniem wysyłki; dzienny — dnia wczorajszego; miesięczny — poprzedniego miesiąca.
+- Każdy okres jest wysyłany **raz**. Zaległości nie są nadrabiane: jeśli przez dwa tygodnie nic nie sprawdzało, wyjdzie tylko ostatni tydzień. Uwaga: zaraz po włączeniu (`wlaczone = 1`) wychodzi od razu ostatni należny raport (np. poprzedni tydzień) — to też potwierdzenie, że wysyłka działa.
+- Okres bez żadnego wpisu jest pomijany („pominięto: brak wpisów w okresie”), bez listu.
+- Błąd wysyłki: ponowienie po 30 min, najwyżej 6 prób na okres; opis błędu widać na stronie przy danym raporcie.
+- **Kto sprawdza:** (1) cron co godzinę (16.2 pkt 5); (2) zapasowo zwykły ruch — każde odświeżenie strony (`/api/status`) i zapytania urządzenia (`/api/revision`, tylko gdy serwer umie oddać odpowiedź przed dalszą pracą) — najwyżej raz na 5 min. Sprawdzenie działa po wysłaniu odpowiedzi, więc strona i urządzenie nie czekają na tworzenie PDF. Blokada pliku (`raporty-mail.lock`) nie pozwala wysłać tego samego dwa razy, gdy cron i strona trafią w tę samą chwilę.
+
+### 16.5 Pliki
+
+| Plik | Co to |
+|---|---|
+| `engine/ReportMailer.php` | ustawienia, harmonogram, list (HTML + tekst + PDF), wysyłka `mail()` albo SMTP (SSL 465 / STARTTLS 587, AUTH LOGIN) |
+| `engine/cron-raporty.php` | skrypt dla crona; ręcznie: `php panel-engine/cron-raporty.php status` (plan, ostatnie wysyłki), `… test` (próbny raport) |
+| `panel-data/raporty-mail.cfg` | ustawienia (tworzony sam; w repozytorium go nie ma — zawiera adresy i ewentualnie hasło SMTP) |
+| `panel-data/raporty-mail.json` | stan: co i kiedy wysłano, 30 ostatnich zdarzeń |
+| strona: Statystyki → Raporty → „Wysyłka e-mailem” | stan, odbiorcy (część adresu ukryta), plan i „następny”, wynik ostatniej wysyłki, przycisk próbnej wysyłki (raz na 10 min) |
+
+### 16.6 Gdy coś nie działa
+
+- Na stronie „brak adresów” — w `adresy` nie ma poprawnego adresu (adresy `@example.com` z wzoru są ignorowane).
+- „błąd wysyłki: serwer odrzucił list (mail() zwróciło false)” — hosting nie przyjął listu: popraw `nadawca` (adres w domenie hostingu) albo przełącz na `smtp`.
+- „logowanie odrzucone” (SMTP) — zły login albo hasło; dla Gmaila musi być hasło aplikacji, nie zwykłe hasło.
+- „połączenie z ssl://…:465 nieudane” — hosting blokuje ten port; spróbuj `smtp_port = 587` i `smtp_szyfrowanie = "tls"` albo zostań przy `mail`.
+- „wysłano”, ale nic nie przyszło — sprawdź Spam; potem cPanel → Email Deliverability (SPF, DKIM) albo `smtp`.
+- Szczegóły błędów raportu: cPanel → Błędy (`error_log`), wpisy „Raport e-mail: …”.
+- Wyłączenie: `wlaczone = 0` w pliku (adresy zostają).
 

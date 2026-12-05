@@ -94,6 +94,25 @@ function camViews(array $entries): array
 
 function statusCacheFile(string $name = 'status'): string { return dirname(Config::dataFile()) . '/cache/' . $name . '.json'; }
 
+/** 5.7.0: po wysłaniu odpowiedzi sprawdza, czy należy wysłać raport e-mailem (najwyżej co 5 min). */
+function mailerAfterResponse(Repository $repo, DateTimeImmutable $now): void
+{
+    register_shutdown_function(static function () use ($repo, $now) {
+        try {
+            require_once __DIR__ . '/ReportMailer.php';
+            $c = ReportMailer::config();
+            if (!$c['enabled']) return;
+            if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+            elseif (function_exists('litespeed_finish_request')) litespeed_finish_request();
+            @set_time_limit(120);
+            ignore_user_abort(true);
+            ReportMailer::tick($repo, $now);
+        } catch (Throwable $e) {
+            error_log('Raport e-mail (tick): ' . $e->getMessage());
+        }
+    });
+}
+
 /** B3: znacznik nocy z kamery i ustawien (zmienia sie po nowej nocy z t620 albo zmianie ustawienia). */
 function nightsSettingsStamp(): int
 {
@@ -196,7 +215,22 @@ function handle_api(string $route, string $method, Repository $repo): void
         header('Cache-Control: no-store, max-age=0');
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode($repo->revision() + ['nrev' => nightsSettingsStamp()]);
+        // 5.7.0: zapasowe sprawdzenie wysyłki raportów — tylko gdy serwer umie oddać odpowiedź
+        // przed dalszą pracą (urządzenie nie czeka na tworzenie PDF)
+        if (function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request')) mailerAfterResponse($repo, $now);
         exit;
+    }
+
+    // 5.7.0: cykliczna wysyłka raportów PDF e-mailem — stan (adresy zamaskowane) i próbna wysyłka
+    if ($route === 'report-mail' && $method === 'GET') {
+        require_once __DIR__ . '/ReportMailer.php';
+        sendJson(200, ReportMailer::status($now));
+    }
+    if ($route === 'report-mail-test' && $method === 'POST') {
+        require_once __DIR__ . '/ReportMailer.php';
+        @set_time_limit(120);
+        $r = ReportMailer::test($repo, $now);
+        sendJson($r['ok'] ? 200 : 400, ['message' => $r['ok'] ? 'Próbny raport: ' . $r['msg'] : $r['msg']] + ReportMailer::status($now));
     }
 
     if ($route === 'device' && $method === 'GET') {   // B5: lekka odpowiedź dla urządzenia ESP32 (3 pola)
@@ -211,6 +245,7 @@ function handle_api(string $route, string $method, Repository $repo): void
     }
 
     if ($route === 'status' && $method === 'GET') {
+        mailerAfterResponse($repo, $now);   // 5.7.0: zapasowe sprawdzenie wysyłki raportów (po wysłaniu odpowiedzi)
         // B2: pamięć odpowiedzi na 15 s (klucz: rewizja dziennika, pliki danych, ustawienia, noce, minuta)
         $key = statusCacheKey($repo, date('Y-m-d H:i'));
         if (($c = cacheGet('status', $key, 15)) !== null) sendJson(200, $c);

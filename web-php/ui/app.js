@@ -144,7 +144,34 @@ async function renderReportsSeries(){
     a.setAttribute('download',i.file);
   }catch(e){if(my===repSeq){setText('repTitle','—');setText('repMeta',e.message);a.classList.add('off')}}
 }
+/* 5.7.0: wysyłka raportów e-mailem — stan z /api/report-mail (ustawienia tylko w pliku na hostingu) */
+function renderMailStatus(m){
+  const on=m.enabled&&m.configured&&m.plans.length;
+  const st=$('rmState');st.classList.toggle('on',!!on);
+  st.textContent=on?'włączona':(!m.configured?'brak adresów':m.enabled?'brak raportów do wysyłania':'wyłączona');
+  setText('rmWho',m.recipients.length?'do: '+m.recipients.join(', '):'');
+  const box=$('rmPlans');box.replaceChildren();
+  m.plans.forEach(p=>{
+    const d=document.createElement('div');d.className='rm-plan';
+    let last='Jeszcze nic nie wysłano.';let bad=false;
+    if(p.last){last=`Ostatnio ${p.last.at}: ${p.last.msg}`;bad=!p.last.ok}
+    d.innerHTML=`<div class="t">${esc(p.name)}</div><div class="w">${esc(p.when)}${p.next?` · następny: ${esc(p.next)}`:''}</div><div class="l${bad?' bad':''}">${esc(last)}</div>`;
+    box.append(d);
+  });
+  $('rmTest').classList.toggle('hidden',!m.configured);
+}
+async function loadMailStatus(){
+  try{renderMailStatus(await request('/api/report-mail'))}
+  catch(e){setText('rmState','—');setText('rmNote',e.message)}
+}
+$('rmTest').addEventListener('click',async()=>{
+  const b=$('rmTest');b.disabled=true;setText('rmNote','Wysyłam próbny raport z poprzedniego tygodnia…');
+  try{const r=await request('/api/report-mail-test',{method:'POST'});setText('rmNote',r.message);renderMailStatus(r)}
+  catch(e){setText('rmNote',e.message)}
+  finally{b.disabled=false}
+});
 async function renderReports(){
+  loadMailStatus();
   const series=state.rep.mode==='series';
   if(series&&state.rep.range==='all')state.rep.range='day';
   const {range,date}=state.rep;
