@@ -20,6 +20,7 @@ final class ReportPdf extends tFPDF
 
     private array $d;
     private float $W;   // szerokość obszaru treści
+    private bool $bare = false;   // pierwsza strona raportu: bez nagłówka biegnącego (jest duży tytuł)
 
     public function __construct(array $d)
     {
@@ -51,7 +52,7 @@ final class ReportPdf extends tFPDF
     private function periodShort(): string
     {
         $d = $this->d;
-        return $d['range'] === 'day' ? Report::fmtDatePl($d['from']) : Report::fmtDatePl($d['from']) . ' – ' . Report::fmtDatePl($d['to']);
+        return $d['from'] === $d['to'] ? Report::fmtDatePl($d['from']) : Report::fmtDatePl($d['from']) . ' – ' . Report::fmtDatePl($d['to']);
     }
     /** Tekst przycięty do szerokości (z wielokropkiem). */
     private function fit(string $s, float $w): string
@@ -92,7 +93,7 @@ final class ReportPdf extends tFPDF
     /* ------------------------- nagłówek i stopka --------------------------- */
     function Header()
     {
-        if ($this->PageNo() === 1) return;
+        if ($this->bare) return;
         $this->font('Manrope', 7.5, 'B'); $this->col('accInk');
         $this->SetXY(14, 8);
         $this->Cell($this->W / 2, 4, $this->d['brand'] . ' · ' . $this->d['child'], 0, 0, 'L');
@@ -203,7 +204,7 @@ final class ReportPdf extends tFPDF
     }
 
     /** Tabela z powtarzanym nagłówkiem. $cols: [tytuł, szerokość, wyrównanie]; wiersz może mieć '_style' => 'sum'|'sub'. */
-    private function table(array $cols, array $rows, float $rh = 5.2, float $size = 7.8): void
+    private function table(array $cols, array $rows, float $rh = 5.2, float $size = 7.8, ?callable $onRow = null): void
     {
         $total = array_sum(array_column($cols, 1));
         $scale = $this->W / $total;
@@ -232,6 +233,7 @@ final class ReportPdf extends tFPDF
                 $this->Cell($cw, $rh, $this->fit((string)$v, $cw), 0, 0, $a);
                 $x += $w * $scale;
             }
+            if ($onRow !== null) $onRow($ri, $y, $rh);
             $this->SetY($y + $rh);
         }
         $this->Ln(2);
@@ -410,10 +412,67 @@ final class ReportPdf extends tFPDF
     }
 
     /* ------------------------------ treść ---------------------------------- */
-    public function render(): void
+    /* -------------- seria raportów (5.6.1): zestawienie + raport każdego okresu -------------- */
+    /** $s z Report::series(); $pages — strony początkowe okresów z poprzedniego przebiegu (spis). Zwraca strony początkowe. */
+    public function renderSeries(array $s, array $pages): array
     {
+        $this->d = $s;
+        $this->bare = true; $this->AddPage(); $this->bare = false;
+        $this->SetY(14);
+        $this->col('accInk'); $this->font('Sora', 9.5);
+        $this->Cell(0, 5, $s['brand'] . ' · ' . $s['child'], 0, 1);
+        $this->Ln(1.5);
+        $this->col('ink'); $this->font('Sora', 22);
+        $this->Cell(0, 10, $s['title'], 0, 1);
+        $this->col('ink2'); $this->font('Manrope', 12.5, 'B');
+        $this->Cell(0, 7, $s['subtitle'], 0, 1);
+        $n = count($s['periods']);
+        $unit = ['day' => ['raport dzienny', 'raporty dzienne', 'raportów dziennych'], 'week' => ['raport tygodniowy', 'raporty tygodniowe', 'raportów tygodniowych'], 'month' => ['raport miesięczny', 'raporty miesięczne', 'raportów miesięcznych']][$s['range']];
+        $this->col('muted'); $this->font('Manrope', 8.5);
+        $this->MultiCell(0, 4.6, Report::plural($n, ...$unit) . ' po kolei, każdy od nowej strony · ' . Report::plural($s['entries'], 'wpis', 'wpisy', 'wpisów')
+            . ($s['range'] !== 'day' ? ' · ' . ($s['range'] === 'week' ? 'tygodnie pn–nd' : 'miesiące kalendarzowe') . ' obejmujące wybrany zakres' : ''));
+        $this->Ln(2);
+        $this->col('rule', 'draw'); $this->SetLineWidth(0.3);
+        $this->Line(14, $this->GetY(), 196, $this->GetY());
+        $this->Ln(1);
+        $this->section('Zestawienie i spis', 'sen: średnio na dzień z wpisami; waga: ostatnie ważenie w okresie', 20);
+        $rows = []; $sum = ['e' => 0, 'f' => 0, 'ml' => 0, 'w' => 0, 'dd' => 0, 'sl' => 0, 'ad' => 0];
+        foreach ($s['periods'] as $i => $d) {
+            $t = $d['totals'];
+            $label = $s['range'] === 'day'
+                ? Report::WD_SHORT[(int)(new DateTimeImmutable($d['from'] . ' 12:00'))->format('w')] . ' ' . Report::fmtDatePl($d['from'])
+                : ($s['range'] === 'month' ? $d['subtitle'] : Report::fmtDateShort($d['from']) . '–' . Report::fmtDatePl($d['to']));
+            $lastW = $d['weights'] ? $d['weights'][count($d['weights']) - 1]['g'] : 0;
+            $sl = $t['sleepDay'] + $t['sleepNight'];
+            $rows[] = [$label, $t['entries'] ? (string)$t['entries'] : '—', $t['feeds'] ? (string)$t['feeds'] : '—', $t['milkMl'] ? Report::fmtNum($t['milkMl']) : '—',
+                ($t['wet'] + $t['dirty']) ? $t['wet'] . ' / ' . $t['dirty'] : '—', $t['activeDays'] && $sl ? Report::fmtH((int)round($sl / $t['activeDays'])) : '—',
+                $lastW ? Report::fmtNum($lastW) : '—', isset($pages[$i]) ? (string)$pages[$i] : '…'];
+            $sum['e'] += $t['entries']; $sum['f'] += $t['feeds']; $sum['ml'] += $t['milkMl']; $sum['w'] += $t['wet']; $sum['dd'] += $t['dirty'];
+            $sum['sl'] += $sl; $sum['ad'] += $t['activeDays'];
+        }
+        $rows[] = ['Razem', (string)$sum['e'], (string)$sum['f'], Report::fmtNum($sum['ml']), $sum['w'] . ' / ' . $sum['dd'],
+            $sum['ad'] ? Report::fmtH((int)round($sum['sl'] / $sum['ad'])) : '—', '', '', '_style' => 'sum'];
+        $this->table([[$s['range'] === 'day' ? 'Dzień' : ($s['range'] === 'week' ? 'Tydzień' : 'Miesiąc'), 30, 'L'], ['Wpisy', 12, 'R'], ['Karmienia', 14, 'R'],
+            ['Butelki ml', 15, 'R'], ['Pieluchy M/B', 17, 'R'], ['Sen/dzień h', 15, 'R'], ['Waga g', 13, 'R'], ['Strona', 12, 'R']], $rows, 5, 7.8,
+            function (int $ri, float $y, float $rh) use ($pages) {
+                // klikalny spis: wiersz prowadzi do pierwszej strony okresu
+                if (!isset($pages[$ri])) return;
+                $id = $this->AddLink(); $this->SetLink($id, 0, $pages[$ri]);
+                $this->Link(14, $y, $this->W, $rh, $id);
+            });
+        $start = [];
+        foreach ($s['periods'] as $i => $d) {
+            $start[$i] = $this->PageNo() + 1;
+            $this->render($d);
+        }
+        return $start;
+    }
+
+    public function render(?array $one = null): void
+    {
+        if ($one !== null) $this->d = $one;
         $d = $this->d; $t = $d['totals']; $multi = $d['range'] !== 'day';
-        $this->AddPage();
+        $this->bare = true; $this->AddPage(); $this->bare = false;
         $this->titleBlock();
 
         $fm = static fn(int $m) => Report::fmtMin($m);

@@ -96,7 +96,7 @@ function renderPage(page){
 /* Przełącznik widoków w Statystykach: summary | charts | rhythm | history */
 const STAT_VIEWS=['summary','charts','rhythm','history','reports'];
 /* ---------- Raporty PDF (5.6.0): dzień / tydzień pn–nd / miesiąc / cały okres ---------- */
-state.rep={range:'day',date:isoDaysAgo(0)};
+state.rep={range:'day',date:isoDaysAgo(0),mode:'one',from:isoDaysAgo(6),to:isoDaysAgo(0)};
 let repSeq=0;
 function isoOf(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
 function dateOf(iso){const [y,m,d]=iso.split('-').map(Number);return new Date(y,m-1,d,12)}
@@ -118,9 +118,46 @@ function repStep(dir){
   let iso=isoOf(d);if(iso>isoDaysAgo(0))iso=isoDaysAgo(0);
   state.rep.date=iso;renderReports();
 }
+/* 5.6.1: tryb „Zakres dat” — jeden PDF z raportami kolejnych dni / tygodni / miesięcy od–do */
+const REP_TAB_LABELS={one:{day:'Dzień',week:'Tydzień',month:'Miesiąc',all:'Cały okres'},series:{day:'Dni',week:'Tygodnie',month:'Miesiące',all:''}};
+function repPlural(n,a,b,c){return n===1?a:(n%10>=2&&n%10<=4&&(n%100<12||n%100>14))?b:c}
+async function renderReportsSeries(){
+  const {range,from,to}=state.rep,t=isoDaysAgo(0);
+  $('repFrom').max=t;$('repTo').max=t;$('repFrom').value=from;$('repTo').value=to;
+  const hint=$('repHint');
+  hint.textContent=range==='day'?'Każdy dzień zakresu jako osobny raport dzienny (najwyżej 200 dni).'
+    :range==='week'?'Pełne tygodnie pn–nd, w których leżą daty od i do (najwyżej 60 tygodni).'
+    :'Pełne miesiące, w których leżą daty od i do (najwyżej 36 miesięcy).';
+  hint.classList.remove('hidden');
+  const q=`range=${range}&from=${from}&to=${to}`;
+  const a=$('repDownload');a.href='/api/report?'+q;a.classList.remove('off');
+  const my=++repSeq;
+  setText('repMeta','…');
+  try{
+    const i=await request('/api/report-info?'+q);
+    if(my!==repSeq)return;
+    setText('repTitle',i.subtitle);
+    const kind={day:['raport dzienny','raporty dzienne','raportów dziennych'],week:['raport tygodniowy','raporty tygodniowe','raportów tygodniowych'],month:['raport miesięczny','raporty miesięczne','raportów miesięcznych']}[range];
+    const parts=[`${i.count} ${repPlural(i.count,...kind)}`,`${i.entries} ${repPlural(i.entries,'wpis','wpisy','wpisów')}`];
+    if(i.partial)parts.push('okres w toku');
+    setText('repMeta',parts.join(' · '));
+    a.setAttribute('download',i.file);
+  }catch(e){if(my===repSeq){setText('repTitle','—');setText('repMeta',e.message);a.classList.add('off')}}
+}
 async function renderReports(){
+  const series=state.rep.mode==='series';
+  if(series&&state.rep.range==='all')state.rep.range='day';
   const {range,date}=state.rep;
-  document.querySelectorAll('#repTabs .tab').forEach(t=>t.classList.toggle('active',t.dataset.rep===range));
+  document.querySelectorAll('#repMode button').forEach(b=>b.classList.toggle('on',b.dataset.repmode===state.rep.mode));
+  document.querySelectorAll('#repTabs .tab').forEach(t=>{t.classList.toggle('active',t.dataset.rep===range);t.textContent=REP_TAB_LABELS[state.rep.mode][t.dataset.rep];t.classList.toggle('hidden',series&&t.dataset.rep==='all')});
+  $('repRangeFields').classList.toggle('hidden',!series);
+  $('repHint').classList.toggle('hidden',!series);
+  if(series){
+    $('repDateField').classList.add('hidden');
+    document.querySelectorAll('.rep-step').forEach(b=>b.style.visibility='hidden');
+    return renderReportsSeries();
+  }
+  $('repDownload').classList.remove('off');
   const all=range==='all';
   const fld=$('repDateField'),inp=$('repDate');
   fld.classList.toggle('hidden',all);
@@ -145,6 +182,8 @@ async function renderReports(){
     a.setAttribute('download',i.file);
   }catch(e){if(my===repSeq){setText('repTitle','—');setText('repMeta',e.message)}}
 }
+document.querySelectorAll('#repMode button').forEach(b=>b.addEventListener('click',()=>{state.rep.mode=b.dataset.repmode;renderReports()}));
+['repFrom','repTo'].forEach(id=>$(id).addEventListener('change',ev=>{const v=ev.target.value;if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return;const t=isoDaysAgo(0);state.rep[id==='repFrom'?'from':'to']=v>t?t:v;if(state.rep.from>state.rep.to){const x=state.rep.from;state.rep.from=state.rep.to;state.rep.to=x}renderReports()}));
 $('repDate').addEventListener('change',ev=>{const v=ev.target.value;if(/^\d{4}-\d{2}-\d{2}$/.test(v)){state.rep.date=v>isoDaysAgo(0)?isoDaysAgo(0):v;renderReports()}});
 $('repDownload').addEventListener('click',()=>{const a=$('repDownload');a.classList.add('busy');setTimeout(()=>a.classList.remove('busy'),2500);toast('Tworzę raport PDF…')});
 

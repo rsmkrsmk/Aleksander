@@ -361,6 +361,85 @@ final class Report
                 'partial' => $d['partial'], 'file' => self::fileName($d)];
     }
 
+    /* ---------------- seria okresów (5.6.1): zakres od–do, raport za raportem ---------------- */
+    const SERIES_MAX = ['day' => 200, 'week' => 60, 'month' => 36];
+    const SERIES_TITLE = ['day' => 'Raporty dzienne', 'week' => 'Raporty tygodniowe', 'month' => 'Raporty miesięczne'];
+
+    /** Daty kotwic kolejnych okresów (dni / tygodnie pn–nd / miesiące) obejmujących zakres od–do. */
+    public static function seriesAnchors(string $range, string $fromS, string $toS, DateTimeImmutable $now, ?string $first = null): array
+    {
+        if (!isset(self::SERIES_MAX[$range])) throw new InvalidArgumentException('Zakres dat działa dla dni, tygodni i miesięcy.');
+        $today = $now->setTime(0, 0, 0);
+        $parse = static function (string $v) use ($now) {
+            if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) return null;
+            return $now->setDate((int)$m[1], (int)$m[2], (int)$m[3])->setTime(0, 0, 0);
+        };
+        $a = $parse($fromS); $b = $parse($toS);
+        if ($a === null || $b === null) throw new InvalidArgumentException('Podaj obie daty: od i do.');
+        if ($a > $b) [$a, $b] = [$b, $a];
+        if ($b > $today) $b = $today;
+        if ($a > $today) $a = $today;
+        // przed pierwszym wpisem nie ma czego raportować: zakres zaczyna się od pierwszego wpisu
+        if ($first !== null && ($fd = $parse($first)) !== null && $a < $fd) { $a = $fd > $b ? $b : $fd; }
+        if ($range === 'week') $a = $a->modify('-' . (((int)$a->format('N')) - 1) . ' days');
+        if ($range === 'month') $a = $a->modify('first day of this month');
+        $step = ['day' => '+1 day', 'week' => '+7 days', 'month' => 'first day of next month'][$range];
+        $out = [];
+        for ($d = $a; $d <= $b; $d = $d->modify($step)) {
+            $out[] = $d->format('Y-m-d');
+            if (count($out) > self::SERIES_MAX[$range]) {
+                $w = ['day' => 'dni', 'week' => 'tygodni', 'month' => 'miesięcy'][$range];
+                throw new InvalidArgumentException('Za długi zakres: najwyżej ' . self::SERIES_MAX[$range] . ' ' . $w . ' w jednym pliku.');
+            }
+        }
+        return $out;
+    }
+
+    /** Opis serii bez liczenia raportów (dla zakładki). */
+    public static function seriesInfo(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now): array
+    {
+        $anchors = self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries));
+        [$f] = self::period($range, $anchors[0], $entries, $now);
+        [, $t, $partial] = self::period($range, $anchors[count($anchors) - 1], $entries, $now);
+        $fi = $f->format('Y-m-d'); $ti = $t->format('Y-m-d'); $n = 0;
+        foreach ($entries as $e) if (strcmp($e['date'], $fi) >= 0 && strcmp($e['date'], $ti) <= 0) $n++;
+        return ['range' => $range, 'from' => $fi, 'to' => $ti, 'title' => self::SERIES_TITLE[$range], 'subtitle' => self::fmtRange($f, $t),
+                'count' => count($anchors), 'days' => (int)$f->diff($t)->days + 1, 'entries' => $n, 'partial' => $partial,
+                'file' => self::seriesFile($range, $fi, $ti)];
+    }
+    private static function firstDate(array $entries): ?string
+    {
+        $first = null;
+        foreach ($entries as $e) if ($first === null || strcmp($e['date'], $first) < 0) $first = $e['date'];
+        return $first;
+    }
+    private static function seriesFile(string $range, string $f, string $t): string
+    {
+        return 'raporty-' . ['day' => 'dzienne', 'week' => 'tygodniowe', 'month' => 'miesieczne'][$range] . '-' . $f . '_' . $t . '.pdf';
+    }
+
+    /** Dane wszystkich okresów serii (noce z kamery liczone raz). */
+    public static function series(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now, ?callable $nights = null): array
+    {
+        $info = self::seriesInfo($entries, $range, $fromS, $toS, $now);
+        $memo = null;
+        $nf = $nights === null ? null : static function () use (&$memo, $nights) { return $memo ??= $nights(); };
+        $periods = [];
+        foreach (self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries)) as $a) $periods[] = self::build($entries, $range, $a, $now, $nf);
+        return $info + ['periods' => $periods, 'brand' => self::brand(), 'child' => self::childName(), 'generated' => $now->format('d.m.Y H:i')];
+    }
+
+    public static function pdfSeries(array $s): string
+    {
+        if (!defined('FPDF_FONTPATH')) define('FPDF_FONTPATH', __DIR__ . '/lib/tfpdf/font/');
+        require_once __DIR__ . '/lib/tfpdf/tfpdf.php';
+        require_once __DIR__ . '/ReportPdf.php';
+        // dwa przebiegi: pierwszy ustala strony początkowe okresów do spisu, drugi rysuje z numerami
+        $p = new ReportPdf($s); $pages = $p->renderSeries($s, []);
+        $p = new ReportPdf($s); $p->renderSeries($s, $pages);
+        return $p->Output('S');
+    }
+
     /* -------------------------------- PDF ----------------------------------- */
     public static function pdf(array $d): string
     {
