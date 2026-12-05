@@ -554,6 +554,7 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
 - „wysłano”, ale nic nie przyszło — sprawdź Spam; potem cPanel → Email Deliverability (SPF, DKIM) albo `smtp`.
 - Szczegóły błędów raportu: cPanel → Błędy (`error_log`), wpisy „Raport e-mail: …”.
 - Wyłączenie: `wlaczone = 0` w pliku (adresy zostają).
+- Karta „Wysyłka e-mailem” pokazuje **„Nie znaleziono adresu API.”** — serwer wykonuje `api.php`, który nie zna `/api/report-mail`: albo nowy `api.php` nie trafił do `panel-engine/`, albo PHP trzyma w pamięci (OPcache) starą wersję. Diagnoza: wgraj `web-php/tools/diag-silnik.php` do `public_html/`, otwórz `https://phpmapy1.webd.pro/diag-silnik.php` — pokaże, który katalog silnika czyta strona, czy każdy plik (`api.php`, `ReportMailer.php`, `Report.php`, `ReportPdf.php`, `cron-raporty.php`, czcionki) jest aktualny („OK”/„STARY”/„BRAK”), wykryje `api.php` wgrany w złe miejsce i wyczyści OPcache. **Po użyciu usuń `diag-silnik.php`.**
 
 ### 16.7 Pakiet tygodniowy — 3 pliki w jednym liście (5.7.1)
 
