@@ -428,7 +428,7 @@ Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: nul
 **Pliki i biblioteka:**
 - `engine/Report.php` — wybór okresu i zebranie danych (`Report::build`), nazwa pliku, opis okresu (`Report::info`).
 - `engine/ReportPdf.php` — rysowanie PDF (kafelki, wykresy, tabele z powtarzanym nagłówkiem, dziennik w dwóch kolumnach).
-- `engine/lib/tfpdf/` — **tFPDF 1.34** (licencja LGPL, na bazie FPDF), jeden plik PHP bez dodatkowych zależności. Dwie zmiany względem oryginału: włączone `require_once` dla `ttfonts.php` (oryginał zakłada composer) i **wyłączony zapis plików pamięci czcionek** (`.mtx.php`, `.cw.dat`) — silnik nie musi mieć prawa zapisu. Czcionki `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` to statyczne wersje czcionek strony (`ui/fonts/*.woff`, licencja OFL) zrobione narzędziem fontTools; razem ok. 150 KB.
+- `engine/lib/tfpdf/` — **tFPDF 1.34** (licencja LGPL, na bazie FPDF), jeden plik PHP bez dodatkowych zależności. Dwie zmiany względem oryginału: włączone `require_once` dla `ttfonts.php` (oryginał zakłada composer) i **wyłączony zapis i odczyt plików pamięci czcionek** (`.mtx.php`, `.cw.dat`, `.cw127.php`) — silnik nie musi mieć prawa zapisu, a na hostingu nie powstają dodatkowe pliki PHP. Jeśli w `panel-engine/lib/tfpdf/font/unifont/` są pliki `*.cw127.php` (z wcześniejszej wersji), można je usunąć. Czcionki `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` to statyczne wersje czcionek strony (`ui/fonts/*.woff`, licencja OFL) zrobione narzędziem fontTools; razem ok. 150 KB.
 - Wymagania PHP: 8.0+, rozszerzenie **mbstring** (na webd.pl jest domyślnie). Raport z ok. 3700 wpisów i 20 nocy powstaje w ok. 0,2 s i ma ok. 400 KB (39 stron).
 
 **Gdy pobieranie nie działa:**

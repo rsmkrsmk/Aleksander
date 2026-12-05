@@ -2023,7 +2023,7 @@ protected function _putidentitytounicodecmap()
 }
 
 protected function _putTTfontwidths($font, $maxUni) {
-	if (file_exists($font['unifilename'].'.cw127.php')) {
+	if (false) { // Lesny Dziennik: bez pamieci .cw127.php (zawsze liczone od nowa)
 		include($font['unifilename'].'.cw127.php') ;
 		$startcid = 128;
 	}
@@ -2040,7 +2040,7 @@ protected function _putTTfontwidths($font, $maxUni) {
 	// for each character
 	for ($cid=$startcid; $cid<$cwlen; $cid++) {
 		if ($cid==128 && (!file_exists($font['unifilename'].'.cw127.php'))) {
-			if (is_writable(dirname($this->fontpath.'unifont/x'))) {
+			if (false) { // Lesny Dziennik: bez zapisu .cw127.php
 				$fh = fopen($font['unifilename'].'.cw127.php',"wb");
 				$cw127='<?php'."\n";
 				$cw127.='$rangeid='.$rangeid.";\n";
