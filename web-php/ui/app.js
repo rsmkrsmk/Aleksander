@@ -94,7 +94,60 @@ function renderPage(page){
   else if(page==='sleep'){renderSleep();renderCamSleep(true)}
 }
 /* Przełącznik widoków w Statystykach: summary | charts | rhythm | history */
-const STAT_VIEWS=['summary','charts','rhythm','history'];
+const STAT_VIEWS=['summary','charts','rhythm','history','reports'];
+/* ---------- Raporty PDF (5.6.0): dzień / tydzień pn–nd / miesiąc / cały okres ---------- */
+state.rep={range:'day',date:isoDaysAgo(0)};
+let repSeq=0;
+function isoOf(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
+function dateOf(iso){const [y,m,d]=iso.split('-').map(Number);return new Date(y,m-1,d,12)}
+function repContainsToday(){
+  const {range,date}=state.rep,t=isoDaysAgo(0),d=dateOf(date);
+  if(range==='all')return true;
+  if(range==='day')return date>=t;
+  if(range==='month')return date.slice(0,7)>=t.slice(0,7);
+  const mon=new Date(d);mon.setDate(d.getDate()-((d.getDay()+6)%7));const sun=new Date(mon);sun.setDate(mon.getDate()+6);
+  return isoOf(sun)>=t;
+}
+function repStep(dir){
+  const {range}=state.rep;if(range==='all')return;
+  if(dir>0&&repContainsToday())return;
+  const d=dateOf(state.rep.date);
+  if(range==='day')d.setDate(d.getDate()+dir);
+  else if(range==='week')d.setDate(d.getDate()+7*dir);
+  else{d.setDate(1);d.setMonth(d.getMonth()+dir)}
+  let iso=isoOf(d);if(iso>isoDaysAgo(0))iso=isoDaysAgo(0);
+  state.rep.date=iso;renderReports();
+}
+async function renderReports(){
+  const {range,date}=state.rep;
+  document.querySelectorAll('#repTabs .tab').forEach(t=>t.classList.toggle('active',t.dataset.rep===range));
+  const all=range==='all';
+  const fld=$('repDateField'),inp=$('repDate');
+  fld.classList.toggle('hidden',all);
+  setText('repDateLabel',range==='day'?'Dzień':range==='week'?'Dowolny dzień tygodnia':'Dowolny dzień miesiąca');
+  inp.max=isoDaysAgo(0);inp.value=date;
+  document.querySelectorAll('.rep-step').forEach(b=>b.style.visibility=all?'hidden':'visible');
+  document.querySelector('[data-action="rep-next"]').disabled=repContainsToday();
+  const q=`range=${range}${all?'':'&date='+date}`;
+  const a=$('repDownload');a.href='/api/report?'+q;
+  const my=++repSeq;
+  setText('repMeta','…');
+  try{
+    const i=await request('/api/report-info?'+q);
+    if(my!==repSeq)return;
+    setText('repTitle',i.subtitle);
+    const n=i.entries,w=n===1?'wpis':(n%10>=2&&n%10<=4&&(n%100<12||n%100>14))?'wpisy':'wpisów';
+    const parts=[];
+    if(range!=='day')parts.push(`${i.days} dni`);
+    parts.push(`${n} ${w}`);
+    if(i.partial)parts.push(range==='day'?'dzień w toku':'okres w toku');
+    setText('repMeta',parts.join(' · '));
+    a.setAttribute('download',i.file);
+  }catch(e){if(my===repSeq){setText('repTitle','—');setText('repMeta',e.message)}}
+}
+$('repDate').addEventListener('change',ev=>{const v=ev.target.value;if(/^\d{4}-\d{2}-\d{2}$/.test(v)){state.rep.date=v>isoDaysAgo(0)?isoDaysAgo(0):v;renderReports()}});
+$('repDownload').addEventListener('click',()=>{const a=$('repDownload');a.classList.add('busy');setTimeout(()=>a.classList.remove('busy'),2500);toast('Tworzę raport PDF…')});
+
 function renderStatView(view){
   if(!STAT_VIEWS.includes(view))view='summary';
   state.statView=view;
@@ -104,6 +157,7 @@ function renderStatView(view){
   else if(view==='charts'){if(state.data&&state.data.calendar)renderChart(state.data.calendar);renderGaps();renderNightSleep()}
   else if(view==='rhythm'){renderAnalysis()}
   else if(view==='history'){renderHistory(state.histPeriod)}
+  else if(view==='reports'){renderReports()}
 }
 
 /* ---------- Modale (formularze) ---------- */
@@ -523,9 +577,6 @@ async function renderSummary(){
   }
   const more=document.createElement('button');more.className='btn ghost';more.textContent='＋ Wczytaj starsze dni';more.style.marginTop='4px';
   more.addEventListener('click',()=>{state.summaryExtra=(state.summaryExtra||0)+7;renderSummary()});root.append(more);
-  // Aktualizacja etykiety przycisku Wit.D (ostatni węzeł tekstowy w przycisku)
-  const t0=cal[0];const vb=$('vitBtn');
-  if(t0&&vb){const last=vb.childNodes[vb.childNodes.length-1];if(last&&last.nodeType===3)last.textContent=t0.vitaminD?'Wit. D ✓':'Wit. D'}
 }
 
 /* ============================================================================
@@ -1843,6 +1894,9 @@ document.addEventListener('click',async ev=>{
   // Przełącznik widoków w Statystykach
   const statEl=ev.target.closest('[data-stat]');
   if(statEl){renderStatView(statEl.dataset.stat);return}
+  // Rodzaj raportu PDF
+  const repEl=ev.target.closest('[data-rep]');
+  if(repEl){state.rep.range=repEl.dataset.rep;renderReports();return}
   // Przełącznik okresu w Historii
   const histEl=ev.target.closest('[data-hist]');
   if(histEl){state.histPeriod=histEl.dataset.hist;document.querySelectorAll('#histTabs .tab').forEach(t=>t.classList.toggle('active',t.dataset.hist===histEl.dataset.hist));renderHistory(state.histPeriod);return}
@@ -1864,7 +1918,8 @@ document.addEventListener('click',async ev=>{
     case 'cancel-form':{const rd=state.activeDay;closeFormModal();rd?openDay(rd,state.detailLabel):clearPanels();break;}
     case 'minus5':nudge(-5);break;
     case 'plus5':nudge(5);break;
-    case 'vitamin':{const ok=await postEvent('WITAMINA_D');if(ok){toast('Zapisano witaminę D');renderSummary()}break;}
+    case 'rep-prev':repStep(-1);break;
+    case 'rep-next':repStep(1);break;
     case 'import':$('importFile').click();break;
     case 'upload-data':$('uploadDataFile').click();break;
     case 'toggle-diag':{const c=$('diagCard');c.classList.toggle('hidden');if(!c.classList.contains('hidden')&&state.data)renderDiag(state.data);break;}

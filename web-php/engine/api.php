@@ -146,6 +146,30 @@ function handle_api(string $route, string $method, Repository $repo): void
         exit;
     }
 
+    // 5.6.0: raporty PDF (dzień / tydzień / miesiąc / cały okres) i ich krótki opis dla zakładki Raporty
+    if (($route === 'report' || $route === 'report-info') && $method === 'GET') {
+        require_once __DIR__ . '/Report.php';
+        $range = (string)($_GET['range'] ?? 'day');
+        if (!in_array($range, Report::RANGES, true)) sendJson(400, ['message' => 'Nieznany rodzaj raportu.']);
+        $date = (string)($_GET['date'] ?? '');
+        $entries = $repo->allEntries();
+        if ($route === 'report-info') sendJson(200, Report::info(Report::build($entries, $range, $date, $now)));
+        @set_time_limit(120);
+        try {
+            $d = Report::build($entries, $range, $date, $now, static fn() => SleepStats::analyses($entries, 400));
+            $pdf = Report::pdf($d);
+        } catch (Throwable $e) {
+            error_log('Raport PDF: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            sendJson(500, ['message' => 'Nie udało się utworzyć raportu PDF: ' . $e->getMessage()]);
+        }
+        header('Cache-Control: no-store, max-age=0');
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . Report::fileName($d) . '"');
+        header('Content-Length: ' . strlen($pdf));
+        echo $pdf;
+        exit;
+    }
+
     if ($route === 'revision' && $method === 'GET') {
         header('Cache-Control: no-store, max-age=0');
         header('Content-Type: application/json; charset=utf-8');
