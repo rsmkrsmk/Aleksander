@@ -153,6 +153,28 @@ function handle_api(string $route, string $method, Repository $repo): void
         if (!in_array($range, Report::RANGES, true)) sendJson(400, ['message' => 'Nieznany rodzaj raportu.']);
         $date = (string)($_GET['date'] ?? '');
         $entries = $repo->allEntries();
+        // 5.6.1: zakres od–do → jeden PDF z raportami kolejnych dni / tygodni / miesięcy
+        if (isset($_GET['from']) || isset($_GET['to'])) {
+            $fromS = (string)($_GET['from'] ?? ''); $toS = (string)($_GET['to'] ?? '');
+            try {
+                if ($route === 'report-info') sendJson(200, Report::seriesInfo($entries, $range, $fromS, $toS, $now));
+                @set_time_limit(300);
+                $s = Report::series($entries, $range, $fromS, $toS, $now, static fn() => SleepStats::analyses($entries, 400));
+                $pdf = Report::pdfSeries($s);
+                $fname = $s['file'];
+            } catch (InvalidArgumentException $e) {
+                sendJson(400, ['message' => $e->getMessage()]);
+            } catch (Throwable $e) {
+                error_log('Raport PDF (zakres): ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+                sendJson(500, ['message' => 'Nie udało się utworzyć raportu PDF: ' . $e->getMessage()]);
+            }
+            header('Cache-Control: no-store, max-age=0');
+            header('Content-Type: application/pdf');
+            header('Content-Disposition: attachment; filename="' . $fname . '"');
+            header('Content-Length: ' . strlen($pdf));
+            echo $pdf;
+            exit;
+        }
         if ($route === 'report-info') sendJson(200, Report::info(Report::build($entries, $range, $date, $now)));
         @set_time_limit(120);
         try {

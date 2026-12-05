@@ -170,6 +170,8 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/weight-series` | `points` (ważenia), `weeks` (słupki przyrostu), `recent` (trend ~14 dni), `today` (dzień życia), `birthWeightG` |
 | `GET /api/bath-calendar` | kąpiele: kalendarz i podsumowanie |
 | `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
+| `GET /api/report?range=day\|week\|month&from=RRRR-MM-DD&to=RRRR-MM-DD` | (od 5.6.1) **seria**: jeden PDF z raportami kolejnych dni / tygodni pn–nd / miesięcy z zakresu od–do, na początku zestawienie i klikalny spis (rozdział 15.1); limit 200 dni / 60 tygodni / 36 miesięcy, inaczej `400` z opisem |
+| `GET /api/report-info?range=…&from=…&to=…` | opis serii: `subtitle`, `from`, `to` (początek pierwszego i koniec ostatniego okresu), `count` (liczba raportów), `days`, `entries`, `partial`, `file` |
 | `GET /api/report-info?range=…&date=…` | krótki opis tego samego okresu dla zakładki Raporty: `subtitle` (np. „14–20 września 2026”), `from`, `to`, `days`, `entries`, `partial` (okres w toku), `file` (nazwa pliku PDF) |
 | `POST /api/entry` | nowe karmienie (`type`, `when`, `ml`, piersi) |
 | `POST /api/update-feeding` | edycja karmienia (`feedLine`, `when`, mleko) |
@@ -439,4 +441,27 @@ Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: nul
 **Test po wgraniu:** `https://phpmapy1.webd.pro/api/report-info?range=week` → JSON z `subtitle` bieżącego tygodnia; `https://phpmapy1.webd.pro/api/report?range=day` → pobiera się dzisiejszy raport.
 
 **Usunięte w 5.6.0:** przycisk **Wit. D** w Statystykach → Podsumowanie (nikt go nie używał). API dalej przyjmuje `WITAMINA_D` (zgodność ze starymi danymi i wersją prostą).
+
+### 15.1 Zakres dat — raport za raportem w jednym pliku (5.6.1)
+
+**Gdzie:** Statystyki → Raporty → przełącznik **Zakres dat** (obok „Jeden okres”).
+
+1. Wybierz, z czego ma się składać plik: **Dni**, **Tygodnie** albo **Miesiące** („Cały okres” w tym trybie nie występuje).
+2. Ustaw daty **Od** i **Do** (nie późniejsze niż dziś; gdy „od” wypada po „do”, daty zamieniają się miejscami).
+3. Nad polami widać, co powstanie, np. „7 raportów dziennych · 209 wpisów · okres w toku”.
+4. **Pobierz PDF** — np. `raporty-dzienne-2026-11-29_2026-12-05.pdf`, `raporty-tygodniowe-2026-09-28_2026-12-05.pdf`, `raporty-miesieczne-2026-10-01_2026-12-05.pdf`.
+
+**Jak dobierane są okresy:**
+- Dni — każdy dzień od „od” do „do”, każdy jako pełny raport dzienny (najwyżej 200 dni w jednym pliku).
+- Tygodnie — pełne tygodnie pn–nd, od tygodnia z datą „od” do tygodnia z datą „do” (najwyżej 60).
+- Miesiące — pełne miesiące kalendarzowe od miesiąca „od” do miesiąca „do” (najwyżej 36).
+- Jeśli „od” jest wcześniej niż pierwszy wpis w dzienniku, zakres zaczyna się od pierwszego wpisu (bez pustych stron sprzed zapisu). Ostatni okres kończy się na dziś.
+- Za długi zakres: pod tytułem pojawia się komunikat z limitem, a przycisk jest nieaktywny.
+
+**Co jest w pliku:**
+- **Strona 1 — zestawienie i spis:** każdy okres w jednym wierszu (wpisy, karmienia, butelki ml, pieluchy mokre/brudne, sen średnio na dzień, ostatnia waga) i numer strony, od której zaczyna się jego raport; na dole wiersz „Razem”. **Wiersz jest klikalny** — przenosi do raportu tego okresu.
+- **Dalej:** raporty kolejnych okresów, każdy od nowej strony, dokładnie takie jak pojedyncze raporty z rozdziału 15 (kafelki, oś doby albo wykresy, karmienie, sen, tabele, waga, noce z kamery, wszystkie wpisy). Numeracja stron jest wspólna dla całego pliku.
+- Przykładowe rozmiary (dane testowe ~3700 wpisów): 16 dni → 33 strony, 195 KB, 0,3 s; 108 dni → ok. 1,2 MB, 1,4 s; 10 tygodni → 38 stron; 5 miesięcy → 49 stron.
+
+**Pliki:** bez nowych plików — zmienione `engine/Report.php` (`Report::seriesAnchors`, `seriesInfo`, `series`, `pdfSeries`), `engine/ReportPdf.php` (`renderSeries`, spis z odnośnikami), `engine/api.php` (parametry `from`/`to`), `ui/index.html` i `ui/app.js` (`app.js?v=5.6.1`). Spis ma numery stron, bo PDF jest składany dwa razy: pierwszy przebieg ustala, gdzie zaczyna się każdy okres, drugi rysuje plik z gotowymi numerami.
 

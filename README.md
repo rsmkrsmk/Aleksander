@@ -225,6 +225,7 @@ Zrzuty ekranów robi symulator LVGL (`tools/sim`, scenariusz `tools/sim5/scen_v5
 - **Jakość snu nocą z kamery:** serwer domowy t620 wysyła co rano dane nocy na stronę (`POST /api/sleep-night`); wykres jest w Sen → „Jakość snu nocą”. Opis strony: `web-php/README.md` rozdział 10; konfiguracja serwera domowego: repozytorium `wiewiornik` (prywatne), `INSTRUKCJA.md` rozdział 3c2.
 - Urządzenie (od 5.3.0) nie rozmawia z kamerą ani z t620: bierze gotowy skrót ostatniej nocy ze strony (obiekty `camNight` i `camDev`; od 5.4.0 z lekkiego `/api/device`, a gdy hosting go jeszcze nie ma — z `/api/status`) i pokazuje go na karcie **Sen** (drugi widok „Noc z kamery”). Analiza i „Co wpływa na sen” są tylko na stronie.
 - **Raporty PDF (strona 5.6.0, 5.12.2026):** Statystyki → zakładka **Raporty** — szczegółowy PDF z jednego dnia, tygodnia (pn–nd), miesiąca albo całego okresu zapisu, pobierany od razu; zawiera wszystkie wpisy, podsumowania, wykresy, sen, wagę i noce z kamery. Opis i lista plików do wgrania: `web-php/README.md` rozdział 15. W tej wersji usunięto też przycisk Wit. D ze Statystyk.
+- **Zakres dat (strona 5.6.1):** w tej samej zakładce przełącznik „Zakres dat” — jeden PDF z raportami kolejnych dni, tygodni albo miesięcy od–do, z zestawieniem i klikalnym spisem na początku (`web-php/README.md` rozdział 15.1).
 - Zmiany samej strony (wykresy, analiza) wymagają tylko aktualizacji plików na hostingu, bez wgrywania firmware. Firmware trzeba wgrać dopiero przy zmianach z folderu `v5/`.
 
 ### Aktualizacja firmware do 5.5.0 (z 5.4.x)
