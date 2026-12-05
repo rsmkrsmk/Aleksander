@@ -366,7 +366,7 @@ final class Report
     const SERIES_TITLE = ['day' => 'Raporty dzienne', 'week' => 'Raporty tygodniowe', 'month' => 'Raporty miesięczne'];
 
     /** Daty kotwic kolejnych okresów (dni / tygodnie pn–nd / miesiące) obejmujących zakres od–do. */
-    public static function seriesAnchors(string $range, string $fromS, string $toS, DateTimeImmutable $now, ?string $first = null): array
+    public static function seriesAnchors(string $range, string $fromS, string $toS, DateTimeImmutable $now, ?string $first = null, bool $unlimited = false): array
     {
         if (!isset(self::SERIES_MAX[$range])) throw new InvalidArgumentException('Zakres dat działa dla dni, tygodni i miesięcy.');
         $today = $now->setTime(0, 0, 0);
@@ -387,7 +387,7 @@ final class Report
         $out = [];
         for ($d = $a; $d <= $b; $d = $d->modify($step)) {
             $out[] = $d->format('Y-m-d');
-            if (count($out) > self::SERIES_MAX[$range]) {
+            if (!$unlimited && count($out) > self::SERIES_MAX[$range]) {
                 $w = ['day' => 'dni', 'week' => 'tygodni', 'month' => 'miesięcy'][$range];
                 throw new InvalidArgumentException('Za długi zakres: najwyżej ' . self::SERIES_MAX[$range] . ' ' . $w . ' w jednym pliku.');
             }
@@ -396,9 +396,9 @@ final class Report
     }
 
     /** Opis serii bez liczenia raportów (dla zakładki). */
-    public static function seriesInfo(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now): array
+    public static function seriesInfo(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now, bool $unlimited = false): array
     {
-        $anchors = self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries));
+        $anchors = self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries), $unlimited);
         [$f] = self::period($range, $anchors[0], $entries, $now);
         [, $t, $partial] = self::period($range, $anchors[count($anchors) - 1], $entries, $now);
         $fi = $f->format('Y-m-d'); $ti = $t->format('Y-m-d'); $n = 0;
@@ -407,7 +407,7 @@ final class Report
                 'count' => count($anchors), 'days' => (int)$f->diff($t)->days + 1, 'entries' => $n, 'partial' => $partial,
                 'file' => self::seriesFile($range, $fi, $ti)];
     }
-    private static function firstDate(array $entries): ?string
+    public static function firstDate(array $entries): ?string
     {
         $first = null;
         foreach ($entries as $e) if ($first === null || strcmp($e['date'], $first) < 0) $first = $e['date'];
@@ -419,13 +419,13 @@ final class Report
     }
 
     /** Dane wszystkich okresów serii (noce z kamery liczone raz). */
-    public static function series(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now, ?callable $nights = null): array
+    public static function series(array $entries, string $range, string $fromS, string $toS, DateTimeImmutable $now, ?callable $nights = null, bool $unlimited = false): array
     {
-        $info = self::seriesInfo($entries, $range, $fromS, $toS, $now);
+        $info = self::seriesInfo($entries, $range, $fromS, $toS, $now, $unlimited);
         $memo = null;
         $nf = $nights === null ? null : static function () use (&$memo, $nights) { return $memo ??= $nights(); };
         $periods = [];
-        foreach (self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries)) as $a) $periods[] = self::build($entries, $range, $a, $now, $nf);
+        foreach (self::seriesAnchors($range, $fromS, $toS, $now, self::firstDate($entries), $unlimited) as $a) $periods[] = self::build($entries, $range, $a, $now, $nf);
         return $info + ['periods' => $periods, 'brand' => self::brand(), 'child' => self::childName(), 'generated' => $now->format('d.m.Y H:i')];
     }
 

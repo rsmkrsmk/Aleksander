@@ -9,8 +9,8 @@
 
    Kiedy sprawdzane: (1) zadanie cron w cPanel co godzinę: php panel-engine/cron-raporty.php
    (2) zapasowo przy zwykłym ruchu: /api/status (strona) i /api/revision (urządzenie),
-   najwyżej raz na 5 minut. Zawsze wysyłany jest tylko ostatni należny okres
-   (bez zaległości), każdy okres jeden raz; błąd → ponowienie po 30 min, najwyżej 6 prób.
+   najwyżej raz na 5 minut. Każdy termin wysyłany jest jeden raz, w ciągu 24 h od
+   swojej godziny (bez dosyłania zaległości); błąd → ponowienie po 30 min, najwyżej 6 prób.
 
    Stan wysyłek: panel-data/raporty-mail.json (ostatnie wysyłki i dziennik 30 zdarzeń).
    ============================================================================ */
@@ -22,8 +22,9 @@ final class ReportMailer
     const RETRY_AFTER_S = 1800;     // po błędzie: ponowienie po 30 min
     const MAX_TRIES = 6;            // najwyżej 6 prób na jeden okres
     const TEST_EVERY_S = 600;       // „Wyślij próbnie” najwyżej raz na 10 min
-    const KINDS = ['dzien' => 'day', 'tydzien' => 'week', 'miesiac' => 'month'];
-    const KIND_NAMES = ['dzien' => 'dzienny', 'tydzien' => 'tygodniowy', 'miesiac' => 'miesięczny'];
+    const SEND_WINDOW_S = 86400;    // 5.7.1: okres wysyłany tylko w ciągu 24 h od swojej chwili (bez dosyłania starych danych)
+    const KINDS = ['dzien' => 'day', 'tydzien' => 'week', 'miesiac' => 'month', 'pakiet' => 'package'];
+    const KIND_NAMES = ['dzien' => 'Raport dzienny', 'tydzien' => 'Raport tygodniowy', 'miesiac' => 'Raport miesięczny', 'pakiet' => 'Pakiet 3 raportów'];
 
     public static function dir(): string { return dirname(Config::dataFile()); }
     public static function cfgFile(): string { return self::dir() . '/raporty-mail.cfg'; }
@@ -43,6 +44,8 @@ adresy = "pierwszy@example.com, drugi@example.com"
 
 ; które raporty wysyłać (można kilka, po przecinku):
 ;   tydzien = poprzedni tydzień pn–nd, dzien = wczorajszy dzień, miesiac = poprzedni miesiąc
+;   pakiet  = raz w tygodniu (dzien_tygodnia, godzina) jeden list z 3 plikami: cały okres dzień po dniu,
+;             cały okres tydzień po tygodniu i ostatnie 7 dni dzień po dniu (od 5.7.1)
 raporty = "tydzien"
 
 ; raport tygodniowy: dzień tygodnia wysyłki (1 = poniedziałek … 7 = niedziela)
@@ -131,6 +134,13 @@ CFG;
             $prevMon = $mon->modify('-7 days');
             return ['key' => $prevMon->format('o-\\WW'), 'date' => $prevMon->format('Y-m-d'), 'sendAt' => $send];
         }
+        if ($kind === 'pakiet') {
+            // ten sam dzień i godzina co raport tygodniowy; okres = 7 dni kończące się w dniu wysyłki
+            $mon = $today->modify('-' . ((int)$today->format('N') - 1) . ' days');
+            $send = $mon->modify('+' . ($c['weekday'] - 1) . ' days')->setTime($c['hour'], 0);
+            if ($now < $send) $send = $send->modify('-7 days');
+            return ['key' => $send->format('Y-m-d'), 'date' => $send->format('Y-m-d'), 'sendAt' => $send];
+        }
         if ($kind === 'miesiac') {
             $first = $today->modify('first day of this month');
             $send = $first->modify('+' . ($c['monthday'] - 1) . ' days')->setTime($c['hour'], 0);
@@ -144,7 +154,7 @@ CFG;
     public static function nextSend(string $kind, array $c, DateTimeImmutable $now): DateTimeImmutable
     {
         $due = self::duePeriod($kind, $c, $now);
-        $step = ['dzien' => '+1 day', 'tydzien' => '+7 days', 'miesiac' => 'first day of next month'][$kind];
+        $step = ['dzien' => '+1 day', 'tydzien' => '+7 days', 'pakiet' => '+7 days', 'miesiac' => 'first day of next month'][$kind];
         $n = $due['sendAt']->modify($step);
         if ($kind === 'miesiac') $n = $n->setTime(0, 0)->modify('+' . ($c['monthday'] - 1) . ' days')->setTime($c['hour'], 0);
         return $n;
@@ -171,13 +181,16 @@ CFG;
             foreach ($c['kinds'] as $kind) {
                 $due = self::duePeriod($kind, $c, $now);
                 if ($due === null || $now < $due['sendAt']) continue;
+                if ($now->getTimestamp() - $due['sendAt']->getTimestamp() > self::SEND_WINDOW_S) continue;   // za późno: czekamy na następny termin
                 $prev = $st['sent'][$kind] ?? [];
                 if (($prev['key'] ?? '') === $due['key'] && (($prev['ok'] ?? false) || ($prev['skipped'] ?? false))) continue;
                 $tries = ($prev['key'] ?? '') === $due['key'] ? (int)($prev['tries'] ?? 0) : 0;
                 if ($tries >= self::MAX_TRIES) continue;
                 if ($tries > 0 && $now->getTimestamp() - (int)($prev['at'] ?? 0) < self::RETRY_AFTER_S) continue;
                 $entries ??= $repo->allEntries();
-                $res = self::sendReport($entries, self::KINDS[$kind], $due['date'], $c, $now, '');
+                $res = $kind === 'pakiet'
+                    ? self::sendPackage($entries, $due['date'], $c, $now, '')
+                    : self::sendReport($entries, self::KINDS[$kind], $due['date'], $c, $now, '');
                 $st['sent'][$kind] = ['key' => $due['key'], 'ok' => $res['ok'], 'skipped' => $res['skipped'] ?? false,
                     'tries' => $tries + 1, 'at' => $now->getTimestamp(), 'msg' => $res['msg']];
                 $st['log'][] = ['at' => $now->format('Y-m-d H:i'), 'kind' => $kind, 'period' => $due['key'], 'ok' => $res['ok'] || ($res['skipped'] ?? false), 'msg' => $res['msg']];
@@ -190,7 +203,7 @@ CFG;
         return $done;
     }
 
-    /** Próbna wysyłka teraz (przycisk na stronie): raport z poprzedniego tygodnia, najwyżej raz na 10 min. */
+    /** Próbna wysyłka teraz (przycisk na stronie): pakiet (gdy ustawiony) albo raport z poprzedniego tygodnia; najwyżej raz na 10 min. */
     public static function test(Repository $repo, DateTimeImmutable $now): array
     {
         $c = self::config();
@@ -199,8 +212,13 @@ CFG;
         $wait = self::TEST_EVERY_S - ($now->getTimestamp() - (int)$st['testAt']);
         if ($wait > 0) return ['ok' => false, 'msg' => 'Próbną wysyłkę można powtórzyć za ' . (int)ceil($wait / 60) . ' min.'];
         $st['testAt'] = $now->getTimestamp(); self::saveState($st);
-        $date = $now->modify('-7 days')->format('Y-m-d');
-        $res = self::sendReport($repo->allEntries(), 'week', $date, $c, $now, '[próba] ', true);
+        if (in_array('pakiet', $c['kinds'], true)) {
+            $date = $now->format('Y-m-d');
+            $res = self::sendPackage($repo->allEntries(), $date, $c, $now, '[próba] ');
+        } else {
+            $date = $now->modify('-7 days')->format('Y-m-d');
+            $res = self::sendReport($repo->allEntries(), 'week', $date, $c, $now, '[próba] ', true);
+        }
         $st = self::loadState();
         $st['log'][] = ['at' => $now->format('Y-m-d H:i'), 'kind' => 'proba', 'period' => $date, 'ok' => $res['ok'], 'msg' => $res['msg']];
         self::saveState($st);
@@ -216,7 +234,7 @@ CFG;
             $pdf = Report::pdf($d);
             $subject = $prefix . $d['brand'] . ' · ' . $d['title'] . ' · ' . $d['subtitle'];
             [$html, $text] = self::body($d);
-            $err = self::send($c, $c['emails'], $subject, $html, $text, Report::fileName($d), $pdf);
+            $err = self::send($c, $c['emails'], $subject, $html, $text, [[Report::fileName($d), $pdf]]);
             return $err === null
                 ? ['ok' => true, 'msg' => 'wysłano do ' . count($c['emails']) . ' ' . (count($c['emails']) === 1 ? 'adresu' : 'adresów') . ' (' . Report::fileName($d) . ', ' . round(strlen($pdf) / 1024) . ' KB)']
                 : ['ok' => false, 'msg' => 'błąd wysyłki: ' . $err];
@@ -226,8 +244,58 @@ CFG;
         }
     }
 
+    /**
+     * 5.7.1: pakiet — jeden list z 3 plikami:
+     *  1) cały okres od pierwszego wpisu, raport za raportem dzień po dniu (bardzo szczegółowy),
+     *  2) cały okres, raport za raportem tydzień po tygodniu (pn–nd),
+     *  3) ostatnie 7 dni (kończące się w dniu wysyłki) dzień po dniu.
+     * Pliki 1 i 2 nie mają limitu długości serii (strona ma limit 200 dni / 60 tygodni tylko dla pobierania).
+     */
+    private static function sendPackage(array $entries, string $date, array $c, DateTimeImmutable $now, string $prefix): array
+    {
+        require_once __DIR__ . '/Report.php';
+        try {
+            $first = Report::firstDate($entries);
+            if ($first === null) return ['ok' => false, 'skipped' => true, 'msg' => 'pominięto: dziennik jest pusty'];
+            $memo = null;
+            $nights = static function () use (&$memo, $entries) { return $memo ??= SleepStats::analyses($entries, 400); };
+            $weekFrom = (new DateTimeImmutable($date . ' 12:00'))->modify('-6 days')->format('Y-m-d');
+            $specs = [
+                ['day', $first, $date, 'Cały okres — dzień po dniu', 'raporty-caly-okres-dzien-po-dniu'],
+                ['week', $first, $date, 'Cały okres — tydzień po tygodniu', 'raporty-caly-okres-tydzien-po-tygodniu'],
+                ['day', $weekFrom, $date, 'Ostatni tydzień — dzień po dniu', 'raporty-ostatni-tydzien-dzien-po-dniu'],
+            ];
+            $files = []; $list = []; $total = 0;
+            foreach ($specs as [$range, $f, $t, $label, $base]) {
+                $s = Report::series($entries, $range, $f, $t, $now, $nights, true);
+                $pdf = Report::pdfSeries($s);
+                $name = $base . '-' . $s['from'] . '_' . $s['to'] . '.pdf';
+                $files[] = [$name, $pdf]; $total += strlen($pdf);
+                $unit = $range === 'day' ? ['raport dzienny', 'raporty dzienne', 'raportów dziennych'] : ['raport tygodniowy', 'raporty tygodniowe', 'raportów tygodniowych'];
+                $list[] = [$label, $s['subtitle'] . ' · ' . Report::plural($s['count'], ...$unit) . ' · ' . self::size(strlen($pdf)), $name];
+            }
+            // podsumowanie w treści listu: tydzień pn–nd z dniem wysyłki (przy wysyłce w niedzielę = ostatnie 7 dni)
+            $sum = Report::build($entries, 'week', $date, $now);
+            $from7 = new DateTimeImmutable($weekFrom . ' 12:00'); $to7 = new DateTimeImmutable($date . ' 12:00');
+            $subject = $prefix . $sum['brand'] . ' · Raporty z tygodnia · ' . Report::fmtRange($from7, $to7);
+            [$html, $text] = self::body($sum, 'Raporty z tygodnia', Report::fmtRange($from7, $to7), $list);
+            $err = self::send($c, $c['emails'], $subject, $html, $text, $files);
+            $note = $total > 20 * 1024 * 1024 ? ' — uwaga: załączniki ponad 20 MB, część skrzynek może odrzucić list' : '';
+            return $err === null
+                ? ['ok' => true, 'msg' => 'wysłano 3 pliki do ' . count($c['emails']) . ' ' . (count($c['emails']) === 1 ? 'adresu' : 'adresów') . ' (razem ' . self::size($total) . ')' . $note]
+                : ['ok' => false, 'msg' => 'błąd wysyłki: ' . $err];
+        } catch (Throwable $e) {
+            error_log('Raport e-mail (pakiet): ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            return ['ok' => false, 'msg' => 'błąd raportu: ' . $e->getMessage()];
+        }
+    }
+    private static function size(int $b): string
+    {
+        return $b >= 1048576 ? Report::fmtNum($b / 1048576, 1) . ' MB' : round($b / 1024) . ' KB';
+    }
+
     /** Treść listu: krótkie podsumowanie (HTML w stylu strony + zwykły tekst). PDF w załączniku. */
-    private static function body(array $d): array
+    private static function body(array $d, ?string $title = null, ?string $subtitle = null, array $files = []): array
     {
         $t = $d['totals']; $multi = $d['range'] !== 'day';
         $sleep = $multi ? Report::fmtH((int)round($t['avg']['sleep'])) . ' h średnio na dzień' : Report::fmtMin($t['sleepDay'] + $t['sleepNight']);
@@ -241,20 +309,33 @@ CFG;
             ['Waga', $lastW ? Report::fmtG($lastW['g']) . ' (' . Report::fmtDatePl($lastW['date']) . ')' : 'brak ważenia w okresie'],
         ];
         $e = static fn(string $s) => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+        $fl = '';
+        foreach ($files as $i => [$label, $info, $name]) {
+            $fl .= '<div style="padding:9px 12px;margin:6px 0;background:#f3e8d0;border-radius:12px"><div style="font-weight:700;font-size:14px;color:#33281c">' . ($i + 1) . '. ' . $e($label) . '</div>'
+                . '<div style="font-size:12px;color:#8a7658;margin-top:2px">' . $e($info) . '</div><div style="font-size:11px;color:#b0a083;margin-top:2px">' . $e($name) . '</div></div>';
+        }
         $tr = '';
         foreach ($rows as [$k, $v]) $tr .= '<tr><td style="padding:6px 14px 6px 0;color:#8a7658;font-family:Georgia,serif;font-style:italic">' . $e($k) . '</td><td style="padding:6px 0;color:#33281c;font-weight:700">' . $e($v) . '</td></tr>';
         $html = '<!doctype html><html><body style="margin:0;padding:24px;background:#f5eddc;font-family:Arial,Helvetica,sans-serif;color:#33281c">'
             . '<div style="max-width:560px;margin:0 auto;background:#fffaf0;border:1.5px dashed #d9c7a3;border-radius:18px;overflow:hidden">'
             . '<div style="background:#3f7a54;color:#fff8e8;padding:20px 24px"><div style="font-family:Georgia,serif;font-style:italic;font-size:14px;opacity:.9">' . $e($d['brand'] . ' · ' . $d['child']) . '</div>'
-            . '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:26px;margin-top:6px">' . $e($d['title']) . '</div>'
-            . '<div style="font-size:15px;font-weight:700;margin-top:4px">' . $e($d['subtitle']) . '</div></div>'
-            . '<div style="padding:18px 24px"><table style="border-collapse:collapse;font-size:14px">' . $tr . '</table>'
-            . '<p style="font-size:13px;color:#8a7658;margin:16px 0 0">Pełny raport ze wszystkimi wpisami jest w załączniku PDF.</p></div></div>'
+            . '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:26px;margin-top:6px">' . $e($title ?? $d['title']) . '</div>'
+            . '<div style="font-size:15px;font-weight:700;margin-top:4px">' . $e($subtitle ?? $d['subtitle']) . '</div></div>'
+            . '<div style="padding:18px 24px">' . ($files ? '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:16px;margin:0 0 6px">Ten tydzień w skrócie</div>' : '')
+            . '<table style="border-collapse:collapse;font-size:14px">' . $tr . '</table>'
+            . ($files ? '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:16px;margin:18px 0 6px">W załącznikach</div>' . $fl : '<p style="font-size:13px;color:#8a7658;margin:16px 0 0">Pełny raport ze wszystkimi wpisami jest w załączniku PDF.</p>')
+            . '</div></div>'
             . '<p style="max-width:560px;margin:12px auto 0;font-size:11px;color:#b0a083;text-align:center">Wysłano automatycznie ' . $e($d['generated']) . '. Wyłączenie: plik raporty-mail.cfg na hostingu (wlaczone = 0).</p>'
             . '</body></html>';
-        $text = $d['brand'] . ' · ' . $d['child'] . "\n" . $d['title'] . ': ' . $d['subtitle'] . "\n\n";
+        $text = $d['brand'] . ' · ' . $d['child'] . "\n" . ($title ?? $d['title']) . ': ' . ($subtitle ?? $d['subtitle']) . "\n\n";
         foreach ($rows as [$k, $v]) $text .= $k . ': ' . $v . "\n";
-        $text .= "\nPełny raport ze wszystkimi wpisami jest w załączniku PDF.\nWysłano automatycznie " . $d['generated'] . ".\n";
+        if ($files) {
+            $text .= "\nW załącznikach:\n";
+            foreach ($files as $i => [$label, $info, $name]) $text .= ($i + 1) . '. ' . $label . ' — ' . $info . ' (' . $name . ")\n";
+        } else {
+            $text .= "\nPełny raport ze wszystkimi wpisami jest w załączniku PDF.\n";
+        }
+        $text .= "Wysłano automatycznie " . $d['generated'] . ".\n";
         return [$html, $text];
     }
 
@@ -262,7 +343,8 @@ CFG;
     private static function hdr(string $s): string { return preg_match('/[^\x20-\x7e]/', $s) ? '=?UTF-8?B?' . base64_encode($s) . '?=' : $s; }
 
     /** Zwraca null przy sukcesie albo opis błędu. */
-    public static function send(array $c, array $to, string $subject, string $html, string $text, string $fileName, string $pdf): ?string
+    /** $files: [[nazwa pliku, zawartość PDF], ...] */
+    public static function send(array $c, array $to, string $subject, string $html, string $text, array $files): ?string
     {
         $b1 = 'LD-' . bin2hex(random_bytes(8)); $b2 = 'LDA-' . bin2hex(random_bytes(8));
         $host = substr(strrchr($c['from'], '@') ?: '@localhost', 1);
@@ -278,9 +360,12 @@ CFG;
         $body = "--$b1\r\nContent-Type: multipart/alternative; boundary=\"$b2\"\r\n\r\n"
             . "--$b2\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($text))
             . "--$b2\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($html))
-            . "--$b2--\r\n"
-            . "--$b1\r\nContent-Type: application/pdf; name=\"$fileName\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"$fileName\"\r\n\r\n"
-            . chunk_split(base64_encode($pdf)) . "--$b1--\r\n";
+            . "--$b2--\r\n";
+        foreach ($files as [$fileName, $pdf]) {
+            $body .= "--$b1\r\nContent-Type: application/pdf; name=\"$fileName\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"$fileName\"\r\n\r\n"
+                . chunk_split(base64_encode($pdf));
+        }
+        $body .= "--$b1--\r\n";
         if ($c['driver'] === 'smtp') return self::smtp($c, $to, self::hdr($subject), $headers, $body);
         if (!function_exists('mail')) return 'funkcja mail() jest wyłączona na tym serwerze — ustaw wysylka = "smtp"';
         $ok = @mail(implode(', ', $to), self::hdr($subject), $body, implode("\r\n", $headers), '-f' . $c['from']);
@@ -344,11 +429,12 @@ CFG;
         $wd = ['', 'w każdy poniedziałek', 'w każdy wtorek', 'w każdą środę', 'w każdy czwartek', 'w każdy piątek', 'w każdą sobotę', 'w każdą niedzielę'];
         $plans = [];
         foreach ($c['kinds'] as $k) {
-            $when = $k === 'dzien' ? 'codziennie o ' . $c['hour'] . ':00 — raport z poprzedniego dnia'
+            $when = $k === 'pakiet' ? $wd[$c['weekday']] . ' o ' . $c['hour'] . ':00 — jeden list z 3 plikami: cały okres dzień po dniu, cały okres tydzień po tygodniu, ostatnie 7 dni dzień po dniu'
+                : ($k === 'dzien' ? 'codziennie o ' . $c['hour'] . ':00 — raport z poprzedniego dnia'
                 : ($k === 'tydzien' ? $wd[$c['weekday']] . ' o ' . $c['hour'] . ':00 — raport z poprzedniego tygodnia'
-                : $c['monthday'] . '. dnia miesiąca o ' . $c['hour'] . ':00 — raport z poprzedniego miesiąca');
+                : $c['monthday'] . '. dnia miesiąca o ' . $c['hour'] . ':00 — raport z poprzedniego miesiąca'));
             $last = $st['sent'][$k] ?? null;
-            $plans[] = ['kind' => $k, 'name' => 'Raport ' . self::KIND_NAMES[$k], 'when' => $when,
+            $plans[] = ['kind' => $k, 'name' => self::KIND_NAMES[$k], 'when' => $when,
                 'next' => $c['enabled'] ? self::nextSend($k, $c, $now)->format('d.m.Y H:i') : null,
                 'last' => $last ? ['at' => date('d.m.Y H:i', (int)$last['at']), 'ok' => (bool)$last['ok'] || (bool)($last['skipped'] ?? false), 'msg' => (string)$last['msg']] : null];
         }

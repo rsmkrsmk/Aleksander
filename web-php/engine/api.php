@@ -104,7 +104,7 @@ function mailerAfterResponse(Repository $repo, DateTimeImmutable $now): void
             if (!$c['enabled']) return;
             if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
             elseif (function_exists('litespeed_finish_request')) litespeed_finish_request();
-            @set_time_limit(120);
+            @set_time_limit(300);
             ignore_user_abort(true);
             ReportMailer::tick($repo, $now);
         } catch (Throwable $e) {
@@ -228,7 +228,8 @@ function handle_api(string $route, string $method, Repository $repo): void
     }
     if ($route === 'report-mail-test' && $method === 'POST') {
         require_once __DIR__ . '/ReportMailer.php';
-        @set_time_limit(120);
+        @set_time_limit(300);
+        ignore_user_abort(true);   // pakiet z całego okresu może trwać dłużej niż cierpliwość przeglądarki
         $r = ReportMailer::test($repo, $now);
         sendJson($r['ok'] ? 200 : 400, ['message' => $r['ok'] ? 'Próbny raport: ' . $r['msg'] : $r['msg']] + ReportMailer::status($now));
     }
