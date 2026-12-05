@@ -18,6 +18,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 12. [Uruchomienie lokalne i testy](#12-uruchomienie-lokalne-i-testy)
 13. [Bezpieczeństwo i czego jeszcze nie ma](#13-bezpieczeństwo-i-czego-jeszcze-nie-ma)
 14. [Zmiany 5.5.0 — poprawki z przeglądu kodu (17.11.2026)](#14-zmiany-550--poprawki-z-przeglądu-kodu-17112026)
+15. [Raporty PDF (5.6.0, 5.12.2026)](#15-raporty-pdf-560-5122026)
 
 ---
 
@@ -119,7 +120,8 @@ Bez gita, przez **Menedżer plików** cPanel albo FTP. Pliki bierzesz z repo: Gi
 |---|---|
 | `web-php/ui/index.php`, `index.html`, `indexesp.html`, `app.js` | `/home/phpmapy1/public_html/` |
 | folder `web-php/ui/fonts/` (`sora.woff`, `manrope.woff`, licencje OFL; od 3.11.2026) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
-| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`) | `/home/phpmapy1/panel-engine/` |
+| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`) | `/home/phpmapy1/panel-engine/` |
+| folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` i licencjami) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
 
 **NIE nadpisuj:**
 
@@ -167,6 +169,8 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/entries?date=RRRR-MM-DD` | wpisy z jednego dnia (każdy z `date`, `time`, `type`, `label`, `ml`, minutami piersi i `lineIndex`) |
 | `GET /api/weight-series` | `points` (ważenia), `weeks` (słupki przyrostu), `recent` (trend ~14 dni), `today` (dzień życia), `birthWeightG` |
 | `GET /api/bath-calendar` | kąpiele: kalendarz i podsumowanie |
+| `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
+| `GET /api/report-info?range=…&date=…` | krótki opis tego samego okresu dla zakładki Raporty: `subtitle` (np. „14–20 września 2026”), `from`, `to`, `days`, `entries`, `partial` (okres w toku), `file` (nazwa pliku PDF) |
 | `POST /api/entry` | nowe karmienie (`type`, `when`, `ml`, piersi) |
 | `POST /api/update-feeding` | edycja karmienia (`feedLine`, `when`, mleko) |
 | `POST /api/delete-entry` | usunięcie wpisu: `line` (numer wiersza) oraz od 5.5.0 `date`, `time`, `type` — wiersz jest usuwany tylko, gdy się zgadza, inaczej `409` „Lista wpisów zmieniła się…”; `withMilk=1` przy karmieniu usuwa też mleko z tą samą datą i godziną. Bez `date/time/type` działa jak dawniej (bez sprawdzania) |
@@ -387,3 +391,52 @@ Strona i urządzenie liczą to samo: przerwy między **dzisiejszymi** karmieniam
 
 ### Poprawka 17.11.2026: błąd analizy nocy nie zostaje w pamięci `/api/device`
 Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: null` i ta odpowiedź była trzymana w pamięci do godziny — urządzenie nie pokazywało wtedy drugiego widoku karty Sen („Noc z kamery”). Teraz taka odpowiedź nie jest zapisywana, a błąd trafia do `error_log` hostingu (cPanel → Błędy). Diagnoza: otwórz `/api/device` w przeglądarce — jest `"camDev":{...}` (widok jest) albo `"camDev":null` (brak ukończonej nocy lub błąd analizy).
+
+---
+
+## 15. Raporty PDF (5.6.0, 5.12.2026)
+
+**Gdzie:** Statystyki → zakładka **Raporty** (piąta, po Historii). Tylko nowoczesna strona (`index.html`); wersja prosta jej nie ma.
+
+**Jak używać:**
+1. Wybierz rodzaj: **Dzień**, **Tydzień**, **Miesiąc** albo **Cały okres**.
+2. Wybierz okres strzałkami ‹ › (poprzedni / następny) albo polem daty. Tydzień to zawsze poniedziałek–niedziela, w którym leży wybrany dzień; miesiąc — miesiąc kalendarzowy wybranego dnia. Strzałka › jest nieaktywna, gdy okres obejmuje dziś. Przy „Cały okres” pole daty znika (od pierwszego wpisu do dziś).
+3. Pod nazwą okresu widać liczbę dni i wpisów oraz „w toku”, gdy okres jeszcze trwa (raport zawiera wtedy dane do chwili pobrania).
+4. **Pobierz PDF** — plik pobiera się od razu, z nazwą `raport-dzien-2026-12-04.pdf`, `raport-tydzien-2026-11-30_2026-12-06.pdf`, `raport-miesiac-2026-11.pdf` albo `raport-caly-okres-2026-08-20_2026-12-05.pdf`. W telefonie (iPhone) PDF otwiera się w podglądzie; zapis przez „Udostępnij → Zachowaj w plikach”.
+
+**Co jest w raporcie** (A4, czcionki i kolory strony, polskie znaki; na każdej stronie numer „Strona X z Y” i czas utworzenia):
+
+| Część | Dzień | Tydzień / miesiąc / cały okres |
+|---|---|---|
+| Nagłówek | data, dzień tygodnia, dzień życia (tygodnie i dni), liczba wpisów, „dzień w toku” | zakres dat, dni życia od–do, liczba dni (i dni z wpisami), liczba wpisów |
+| 10 kafelków | karmienia (minuty piersi L/P), butelki (ml, liczba, średnia), pieluchy (mokre/brudne), sen (noc/dzień), drzemki (i zalecana liczba dla wieku), średnia i najdłuższa przerwa, posiłki nocą, odciąganie, kąpiele, ostatnia waga (zmiana od poprzedniego ważenia) | to samo jako sumy, ze średnią na dzień |
+| Wykresy | **oś doby**: pasy Sen / Karmienie / Butelka (z ml) / Pieluchy / Inne (kąpiel, waga, odciąganie), pora nocna zaznaczona pod osią | słupki dzień po dniu: karmienia i butelki, ml z butelki, sen (noc + dzień), pieluchy (mokre + brudne) |
+| Karmienie i butelki | karmienia, posiłki, minuty piersi L i P, średnio na karmienie, butelki wg rodzaju mleka (matki, modyfikowane, mieszane), średnia butelka, przerwy (średnia, najdłuższa od–do, najkrótsza), posiłki nocą; **tabela wszystkich przerw** | to samo + średnie na dzień |
+| Sen | łącznie, nocą 21–7, w dzień, drzemki, najdłuższy sen od–do, liczba sesji, zalecany sen i drzemki dla wieku; **tabela snów** (zasnął, obudził się, czas, noc/drzemka; sen trwający w chwili raportu = „trwa”) | to samo + średnie; w całym okresie także liczba wpisów snu bez pary (nie liczonych) |
+| Tabele okresów | — | **Dzień po dniu** (data, dzień życia, karmienia, piersi L/P, butelki × ml, pieluchy M/B, sen noc i dzień, drzemki, posiłki nocą, odciąganie, kąpiele, waga) z wierszem „Razem”; w miesiącu i całym okresie **Tydzień po tygodniu**, w całym okresie **Miesiąc po miesiącu** (średnie na dni z wpisami) |
+| Waga | ważenia z dnia z dniem życia, zmianą, liczbą dni od poprzedniego, przyrostem g/dzień i przyrostem od urodzenia; zmiana w okresie i typowy przyrost dla wieku | to samo dla wszystkich ważeń okresu |
+| Noce z kamery | noc poprzedzająca dzień i noc tego dnia | wszystkie noce okresu: ocena, zasypianie, spokój (h i %), najdłuższy blok, pobudki, płacz, cykl, temperatura |
+| Wszystkie wpisy | każdy wpis: godzina, rodzaj (kolorowa kropka), szczegóły (minuty piersi, ml i rodzaj mleka, mokra/brudna, długość snu przy „Obudził się”, waga ze zmianą) | to samo w dwóch kolumnach, pogrupowane po dniach z liczbą wpisów |
+
+**Jak liczone** (tak samo jak na stronie i urządzeniu):
+- Sen: pary „Zasnął” → „Obudził się” posortowane po czasie; sesje od 1 min do 14 h (`SLEEP_MAX_SESSION_MIN`), dłuższe i bez pary są pomijane. Minuty dzielone na noc (21:00–7:00) i dzień według godziny i przypisywane do dnia kalendarzowego (noc przechodzi przez dwa dni). Drzemka = sen zaczęty w dzień.
+- Posiłek: karmienie albo butelka; karmienie i butelka w odstępie do 10 min to jeden posiłek. Przerwa = czas między kolejnymi posiłkami (przerwy ponad 24 h to luki w zapisie i są pomijane). Pierwsza przerwa dnia liczy się od ostatniego posiłku dnia poprzedniego.
+- Średnie na dzień liczone są tylko z dni, w których są jakiekolwiek wpisy (dzień bez wpisów to zwykle brak zapisu).
+- Wpisy z przyszłości (np. auto-sen dopisany na później) są w dzienniku oznaczone „zaplanowane” i nie wchodzą do przerw ani snu trwającego.
+- Witamina D nie ma już przycisku; stare wpisy `WITAMINA_D` zostają w pliku i pojawiają się w dzienniku raportu.
+
+**Pliki i biblioteka:**
+- `engine/Report.php` — wybór okresu i zebranie danych (`Report::build`), nazwa pliku, opis okresu (`Report::info`).
+- `engine/ReportPdf.php` — rysowanie PDF (kafelki, wykresy, tabele z powtarzanym nagłówkiem, dziennik w dwóch kolumnach).
+- `engine/lib/tfpdf/` — **tFPDF 1.34** (licencja LGPL, na bazie FPDF), jeden plik PHP bez dodatkowych zależności. Dwie zmiany względem oryginału: włączone `require_once` dla `ttfonts.php` (oryginał zakłada composer) i **wyłączony zapis plików pamięci czcionek** (`.mtx.php`, `.cw.dat`) — silnik nie musi mieć prawa zapisu. Czcionki `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` to statyczne wersje czcionek strony (`ui/fonts/*.woff`, licencja OFL) zrobione narzędziem fontTools; razem ok. 150 KB.
+- Wymagania PHP: 8.0+, rozszerzenie **mbstring** (na webd.pl jest domyślnie). Raport z ok. 3700 wpisów i 20 nocy powstaje w ok. 0,2 s i ma ok. 400 KB (39 stron).
+
+**Gdy pobieranie nie działa:**
+- Zamiast PDF pobiera się mały plik z tekstem `{"message":"Nie udało się utworzyć raportu PDF: …"}` — przyczyna jest w treści i w `error_log` hostingu (cPanel → Błędy, wpis „Raport PDF: …”). Najczęściej brakuje folderu `panel-engine/lib/tfpdf/font/unifont/` albo któregoś pliku `.ttf`.
+- „Nieznany rodzaj raportu” — zły parametr `range` w adresie.
+- Pod nazwą okresu jest błąd zamiast liczby wpisów — nie wgrano nowego `api.php` albo `Report.php`.
+
+**Test po wgraniu:** `https://phpmapy1.webd.pro/api/report-info?range=week` → JSON z `subtitle` bieżącego tygodnia; `https://phpmapy1.webd.pro/api/report?range=day` → pobiera się dzisiejszy raport.
+
+**Usunięte w 5.6.0:** przycisk **Wit. D** w Statystykach → Podsumowanie (nikt go nie używał). API dalej przyjmuje `WITAMINA_D` (zgodność ze starymi danymi i wersją prostą).
+
