@@ -51,10 +51,10 @@ function isoHM(iso){return(iso&&iso.length>=16)?iso.slice(11,16):''}
 
 /* C4 (5.5.0): kazde zapytanie ma limit czasu 15 s — zawieszone polaczenie nie blokuje odswiezania */
 async function request(url,options){
-  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);
+  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),(options&&options.timeout)||15000);
   let r;
   try{r=await fetch(url,Object.assign({},options||{},{signal:ac.signal}))}
-  catch(e){throw new Error(e&&e.name==='AbortError'?'Serwer nie odpowiada (limit 15 s)':'Błąd połączenia z serwerem')}
+  catch(e){throw new Error(e&&e.name==='AbortError'?`Serwer nie odpowiada (limit ${Math.round(((options&&options.timeout)||15000)/1000)} s)`:'Błąd połączenia z serwerem')}
   finally{clearTimeout(tm)}
   let data={};
   try{data=await r.json()}catch(e){}
@@ -165,8 +165,8 @@ async function loadMailStatus(){
   catch(e){setText('rmState','—');setText('rmNote',e.message)}
 }
 $('rmTest').addEventListener('click',async()=>{
-  const b=$('rmTest');b.disabled=true;setText('rmNote','Wysyłam próbny raport z poprzedniego tygodnia…');
-  try{const r=await request('/api/report-mail-test',{method:'POST'});setText('rmNote',r.message);renderMailStatus(r)}
+  const b=$('rmTest');b.disabled=true;setText('rmNote','Tworzę i wysyłam próbny list — przy pakiecie z całego okresu może to potrwać do minuty…');
+  try{const r=await request('/api/report-mail-test',{method:'POST',timeout:180000});setText('rmNote',r.message);renderMailStatus(r)}
   catch(e){setText('rmNote',e.message)}
   finally{b.disabled=false}
 });

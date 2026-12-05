@@ -517,7 +517,7 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
 |---|---|---|
 | `wlaczone` | `1` włączona, `0` wyłączona | `0` |
 | `adresy` | odbiorcy rozdzieleni przecinkami (adresy `@example.com` z wzoru są pomijane) | — |
-| `raporty` | `tydzien` (poprzedni tydzień pn–nd), `dzien` (wczoraj), `miesiac` (poprzedni miesiąc); można kilka: `"tydzien, miesiac"` | `tydzien` |
+| `raporty` | `tydzien` (poprzedni tydzień pn–nd), `dzien` (wczoraj), `miesiac` (poprzedni miesiąc), od 5.7.1 `pakiet` (16.7); można kilka: `"tydzien, miesiac"` | `tydzien` |
 | `dzien_tygodnia` | dzień wysyłki raportu tygodniowego: 1 = pn … 7 = nd | `1` |
 | `dzien_miesiaca` | dzień wysyłki raportu miesięcznego: 1–28 | `1` |
 | `godzina` | godzina wysyłki (0–23), wspólna dla wszystkich | `7` |
@@ -530,7 +530,7 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
 ### 16.4 Jak działa harmonogram
 
 - Wysyłany jest **ostatni należny okres** każdego rodzaju: raport tygodniowy w wybranym dniu i godzinie dotyczy tygodnia pn–nd **przed** tygodniem wysyłki; dzienny — dnia wczorajszego; miesięczny — poprzedniego miesiąca.
-- Każdy okres jest wysyłany **raz**. Zaległości nie są nadrabiane: jeśli przez dwa tygodnie nic nie sprawdzało, wyjdzie tylko ostatni tydzień. Uwaga: zaraz po włączeniu (`wlaczone = 1`) wychodzi od razu ostatni należny raport (np. poprzedni tydzień) — to też potwierdzenie, że wysyłka działa.
+- Każdy termin jest wysyłany **raz**, w ciągu **24 h** od swojej godziny (od 5.7.1). Zaległości nie są nadrabiane i stare raporty nie są dosyłane: jeśli w tym czasie nic nie sprawdziło wysyłki (brak crona i ruchu na stronie), ten termin przepada i następny wyjdzie w kolejnym terminie. Po włączeniu (`wlaczone = 1`) nic nie wychodzi od razu — do sprawdzenia służy przycisk „Wyślij próbny raport teraz”.
 - Okres bez żadnego wpisu jest pomijany („pominięto: brak wpisów w okresie”), bez listu.
 - Błąd wysyłki: ponowienie po 30 min, najwyżej 6 prób na okres; opis błędu widać na stronie przy danym raporcie.
 - **Kto sprawdza:** (1) cron co godzinę (16.2 pkt 5); (2) zapasowo zwykły ruch — każde odświeżenie strony (`/api/status`) i zapytania urządzenia (`/api/revision`, tylko gdy serwer umie oddać odpowiedź przed dalszą pracą) — najwyżej raz na 5 min. Sprawdzenie działa po wysłaniu odpowiedzi, więc strona i urządzenie nie czekają na tworzenie PDF. Blokada pliku (`raporty-mail.lock`) nie pozwala wysłać tego samego dwa razy, gdy cron i strona trafią w tę samą chwilę.
@@ -554,4 +554,28 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
 - „wysłano”, ale nic nie przyszło — sprawdź Spam; potem cPanel → Email Deliverability (SPF, DKIM) albo `smtp`.
 - Szczegóły błędów raportu: cPanel → Błędy (`error_log`), wpisy „Raport e-mail: …”.
 - Wyłączenie: `wlaczone = 0` w pliku (adresy zostają).
+
+### 16.7 Pakiet tygodniowy — 3 pliki w jednym liście (5.7.1)
+
+`raporty = "pakiet"` wysyła raz w tygodniu (dzień `dzien_tygodnia`, godzina `godzina`) **jeden list z trzema plikami PDF**:
+
+| Plik | Zawartość | Przykład (dane testowe, 109 dni) |
+|---|---|---|
+| `raporty-caly-okres-dzien-po-dniu-<od>_<do>.pdf` | cały okres od pierwszego wpisu do dnia wysyłki, **raport dzienny za raportem dziennym** (zestawienie i klikalny spis na początku) — najbardziej szczegółowy | 280 stron, 1,7 MB |
+| `raporty-caly-okres-tydzien-po-tygodniu-<od>_<do>.pdf` | cały okres, **raporty tygodniowe** pn–nd po kolei | 79 stron, 0,7 MB |
+| `raporty-ostatni-tydzien-dzien-po-dniu-<od>_<do>.pdf` | **ostatnie 7 dni** kończące się w dniu wysyłki (przy wysyłce w niedzielę: pn–nd), dzień po dniu | 20 stron, 0,14 MB |
+
+- Treść listu: „Ten tydzień w skrócie” (karmienia, butelki, pieluchy, sen, przerwy, waga) i opis każdego załącznika (zakres, liczba raportów, rozmiar). Temat: „Leśny Dziennik · Raporty z tygodnia · 30 listopada – 6 grudnia 2026”.
+- Pliki z całego okresu nie mają limitu długości (limit 200 dni / 60 tygodni dotyczy tylko pobierania na stronie). Rośnie on z czasem: ok. 16 KB na dzień w pliku 1; po roku list ma ok. 10–12 MB (skrzynki zwykle przyjmują do 20–25 MB). Gdy załączniki przekroczą 20 MB, w stanie wysyłki pojawi się ostrzeżenie.
+- Czas i pamięć (dane testowe 109 dni): ok. 2,5 s, 29 MB pamięci PHP.
+- Przycisk „Wyślij próbny raport teraz” przy ustawionym pakiecie wysyła cały pakiet (z dopiskiem „[próba]”); na stronie czeka na odpowiedź do 3 min.
+- Przykład ustawień (niedziela 10:00, trzy adresy):
+  ```ini
+  wlaczone = 1
+  adresy = "pierwszy@example.com, drugi@example.com, trzeci@example.com"
+  raporty = "pakiet"
+  dzien_tygodnia = 7
+  godzina = 10
+  ```
+- Cron co godzinę (16.2 pkt 5) jest tu szczególnie zalecany: w niedzielę o 10:00 może nikt nie otworzyć strony, a urządzenie wywoła wysyłkę tylko wtedy, gdy serwer umie oddać odpowiedź przed tworzeniem PDF.
 
