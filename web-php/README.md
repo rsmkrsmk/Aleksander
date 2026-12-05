@@ -121,7 +121,7 @@ Bez gita, przez **Menedżer plików** cPanel albo FTP. Pliki bierzesz z repo: Gi
 | `web-php/ui/index.php`, `index.html`, `indexesp.html`, `app.js` | `/home/phpmapy1/public_html/` |
 | folder `web-php/ui/fonts/` (`sora.woff`, `manrope.woff`, licencje OFL; od 3.11.2026) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
 | `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`) | `/home/phpmapy1/panel-engine/` |
-| folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` i licencjami) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
+| folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, od 5.6.2 `gelasio-italic.ttf` i `gelasio-bolditalic.ttf` oraz licencjami; `sora-600.ttf` z 5.6.0 nie jest już potrzebny) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
 
 **NIE nadpisuj:**
 
@@ -430,7 +430,7 @@ Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: nul
 **Pliki i biblioteka:**
 - `engine/Report.php` — wybór okresu i zebranie danych (`Report::build`), nazwa pliku, opis okresu (`Report::info`).
 - `engine/ReportPdf.php` — rysowanie PDF (kafelki, wykresy, tabele z powtarzanym nagłówkiem, dziennik w dwóch kolumnach).
-- `engine/lib/tfpdf/` — **tFPDF 1.34** (licencja LGPL, na bazie FPDF), jeden plik PHP bez dodatkowych zależności. Dwie zmiany względem oryginału: włączone `require_once` dla `ttfonts.php` (oryginał zakłada composer) i **wyłączony zapis i odczyt plików pamięci czcionek** (`.mtx.php`, `.cw.dat`, `.cw127.php`) — silnik nie musi mieć prawa zapisu, a na hostingu nie powstają dodatkowe pliki PHP. Jeśli w `panel-engine/lib/tfpdf/font/unifont/` są pliki `*.cw127.php` (z wcześniejszej wersji), można je usunąć. Czcionki `manrope-400.ttf`, `manrope-700.ttf`, `sora-600.ttf` to statyczne wersje czcionek strony (`ui/fonts/*.woff`, licencja OFL) zrobione narzędziem fontTools; razem ok. 150 KB.
+- `engine/lib/tfpdf/` — **tFPDF 1.34** (licencja LGPL, na bazie FPDF), jeden plik PHP bez dodatkowych zależności. Dwie zmiany względem oryginału: włączone `require_once` dla `ttfonts.php` (oryginał zakłada composer) i **wyłączony zapis i odczyt plików pamięci czcionek** (`.mtx.php`, `.cw.dat`, `.cw127.php`) — silnik nie musi mieć prawa zapisu, a na hostingu nie powstają dodatkowe pliki PHP. Jeśli w `panel-engine/lib/tfpdf/font/unifont/` są pliki `*.cw127.php` (z wcześniejszej wersji), można je usunąć. Czcionki `manrope-400.ttf` i `manrope-700.ttf` to statyczne wersje czcionki strony (`ui/fonts/manrope.woff`, licencja OFL) zrobione narzędziem fontTools; od 5.6.2 doszły `gelasio-italic.ttf` i `gelasio-bolditalic.ttf` (Gelasio, licencja OFL — odpowiednik Georgii z motywu, przycięty do znaków łacińskich z polskimi; razem ok. 70 KB). Razem ok. 170 KB.
 - Wymagania PHP: 8.0+, rozszerzenie **mbstring** (na webd.pl jest domyślnie). Raport z ok. 3700 wpisów i 20 nocy powstaje w ok. 0,2 s i ma ok. 400 KB (39 stron).
 
 **Gdy pobieranie nie działa:**
@@ -464,4 +464,17 @@ Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: nul
 - Przykładowe rozmiary (dane testowe ~3700 wpisów): 16 dni → 33 strony, 195 KB, 0,3 s; 108 dni → ok. 1,2 MB, 1,4 s; 10 tygodni → 38 stron; 5 miesięcy → 49 stron.
 
 **Pliki:** bez nowych plików — zmienione `engine/Report.php` (`Report::seriesAnchors`, `seriesInfo`, `series`, `pdfSeries`), `engine/ReportPdf.php` (`renderSeries`, spis z odnośnikami), `engine/api.php` (parametry `from`/`to`), `ui/index.html` i `ui/app.js` (`app.js?v=5.6.1`). Spis ma numery stron, bo PDF jest składany dwa razy: pierwszy przebieg ustala, gdzie zaczyna się każdy okres, drugi rysuje plik z gotowymi numerami.
+
+### 15.2 Wygląd raportów — motyw „Leśna bajka” (5.6.2)
+
+Od 5.6.2 PDF wygląda jak nowoczesna strona w motywie „Leśna bajka”, a dane zostają czytelne także po wydruku:
+
+- **Tło:** ciepły papier (`#f8f2e4`) na każdej stronie; na dole każdej strony łagodne, jasnozielone wzgórza z choinkami (te same kształty co w karcie startowej strony).
+- **Strona tytułowa każdego raportu i zestawienia serii:** zielona karta „hero” z ciemniejszymi wzgórzami i choinkami, okrągły znak z listkiem z logo strony, nazwa „Leśny Dziennik · Aleksander”, tytuł dużą szeryfową kursywą, podtytuł i opis okresu jasnym tekstem.
+- **Nagłówki:** szeryfowa kursywa **Gelasio** (odpowiednik Georgii, której używa motyw) z zielonym listkiem i kropkowaną linią do prawego marginesu (jak nagłówki sekcji na stronie); opis sekcji kursywą po prawej.
+- **Karty:** kremowe (`#fffaf0`) z przerywaną beżową ramką i płaskim cieniem pod spodem — tak jak `.card` na stronie. Na kartach są kafelki podsumowania (kolorowa kropka kategorii, etykieta kursywą, duża wartość), szczegóły karmienia i snu (etykieta kursywą, wartość pogrubiona, kropkowane linie), każdy wykres i oś doby.
+- **Wykresy:** zaokrąglone słupki w kolorach kategorii strony (karmienie pomarańczowy, butelka niebieski, sen fioletowy, pieluchy zielony/brązowy), kropkowana siatka; przy wielu dniach butelki rysowane węższym słupkiem na tle karmień, żeby słupki nie zlewały się w paski. Oś doby ma porę nocną 21–7 na fioletowym tle.
+- **Tabele i dziennik:** nagłówek tabeli na beżowej, zaokrąglonej belce, co drugi wiersz kremowy; dni w dzienniku wpisów na beżowej „pigułce” z listkiem; wiersze oddzielone kropkowaną linią.
+- **Czytelność:** liczby, tabele i wpisy zostają w prostym kroju **Manrope** (jak na stronie), tekst w ciemnym brązie `#33281c` na jasnym tle; szeryfowa kursywa jest tylko w tytułach i etykietach.
+- **Pliki:** zmieniony tylko `engine/ReportPdf.php`; nowe czcionki `engine/lib/tfpdf/font/unifont/gelasio-italic.ttf` i `gelasio-bolditalic.ttf` (+ `OFL-Gelasio.txt`). Plik raportu jest nieco większy (dzień ok. 50 KB, cały okres ok. 490 KB) przez rysunki na każdej stronie; czas tworzenia bez zmian.
 

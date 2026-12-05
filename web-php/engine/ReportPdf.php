@@ -1,37 +1,53 @@
 <?php
 /* ============================================================================
    RAPORTY PDF — rysowanie (tFPDF). Dane przygotowuje Report::build().
-   A4 pionowo, marginesy 14 mm, czcionki strony (Manrope, Sora), kolory strony.
+   A4 pionowo, motyw strony „Leśna bajka” (od 5.6.2): ciepły papier, kremowe
+   karty z przerywaną ramką i płaskim cieniem, nagłówki szeryfową kursywą
+   (Gelasio ≈ Georgia z motywu), zielone wzgórza i listki. Liczby i tabele
+   w Manrope — czytelne także po wydruku.
    ============================================================================ */
 declare(strict_types=1);
 
 final class ReportPdf extends tFPDF
 {
     const C = [
-        'ink' => [14, 26, 20], 'ink2' => [56, 73, 63], 'muted' => [102, 120, 109], 'faint' => [147, 164, 152],
-        'acc' => [15, 138, 95], 'accInk' => [11, 110, 75], 'tile' => [242, 247, 243], 'rule' => [218, 228, 221],
-        'zebra' => [247, 250, 248], 'head' => [230, 240, 233],
-        'feed' => [224, 116, 46], 'milk' => [63, 119, 214], 'sleep' => [123, 88, 212], 'sleepL' => [190, 174, 236],
-        'diaper' => [15, 138, 95], 'dirty' => [150, 104, 52], 'bath' => [20, 184, 166], 'sun' => [224, 165, 46], 'danger' => [224, 72, 60],
+        // papier i karty (jak :root motywu „Leśna bajka”)
+        'paper' => [248, 242, 228], 'card' => [255, 251, 242], 'card2' => [243, 232, 208], 'brd' => [217, 199, 163], 'shadow' => [233, 220, 192],
+        'zebra' => [255, 251, 242], 'head' => [243, 232, 208], 'tile' => [243, 232, 208], 'rule' => [217, 199, 163],
+        // tekst
+        'ink' => [51, 40, 28], 'ink2' => [74, 59, 41], 'muted' => [138, 118, 88], 'faint' => [176, 160, 131],
+        // las
+        'acc' => [63, 122, 82], 'accInk' => [47, 106, 69], 'hero' => [63, 122, 84], 'hill1' => [53, 109, 74], 'hill2' => [44, 90, 61],
+        'sage1' => [219, 228, 204], 'sage2' => [203, 216, 189], 'cream' => [255, 248, 232], 'creamSoft' => [214, 232, 214], 'night' => [237, 232, 246],
+        // kategorie (jak na stronie)
+        'feed' => [233, 138, 74], 'milk' => [95, 143, 216], 'sleep' => [143, 117, 212], 'sleepL' => [196, 182, 238],
+        'diaper' => [63, 154, 98], 'dirty' => [160, 116, 68], 'bath' => [79, 179, 162], 'sun' => [217, 162, 51], 'danger' => [212, 85, 63],
     ];
     const TYPE_COLOR = ['KARMIENIE' => 'feed', 'MLEKO' => 'milk', 'MLEKO_MATKI' => 'milk', 'MLEKO_MODYFIKOWANE' => 'milk', 'MLEKO_MIESZANE' => 'milk',
         'PIELUCHA_MOKRA' => 'diaper', 'PIELUCHA_BRUDNA' => 'dirty', 'ODCIAGANIE' => 'sun', 'WITAMINA_D' => 'sun', 'WAGA' => 'accInk',
         'SEN_START' => 'sleep', 'SEN_STOP' => 'sleep', 'KAPIEL' => 'bath'];
+    // kształty z motywu strony (te same ścieżki SVG co listek w logo i wzgórza w karcie „hero”)
+    const LEAF = 'M5 19C5 10 10 5 20 4c0 10-5 15-13 15Z';
+    const LEAF_STEM = 'M5 19c3-5 6-8 10-10';
+    const HILL_BACK = 'M0 60C60 40 110 70 170 52S300 38 400 58V90H0Z';
+    const HILL_FRONT = 'M0 74C80 58 140 82 220 68S340 56 400 72V90H0Z';
+    const TREES = ['M30 62l9-26 9 26z', 'M24 66l15-20 15 20z', 'M350 60l8-24 8 24z', 'M344 64l14-18 14 18z', 'M96 70l6-17 6 17z'];
 
     private array $d;
     private float $W;   // szerokość obszaru treści
-    private bool $bare = false;   // pierwsza strona raportu: bez nagłówka biegnącego (jest duży tytuł)
+    private bool $bare = false;   // pierwsza strona raportu: bez nagłówka biegnącego (jest „hero”)
 
     public function __construct(array $d)
     {
         parent::__construct('P', 'mm', 'A4');
         $this->d = $d;
         $this->SetMargins(14, 14, 14);
-        $this->SetAutoPageBreak(true, 16);
+        $this->SetAutoPageBreak(true, 17);
         $this->AliasNbPages('{nb}');
         $this->AddFont('Manrope', '', 'manrope-400.ttf', true);
         $this->AddFont('Manrope', 'B', 'manrope-700.ttf', true);
-        $this->AddFont('Sora', '', 'sora-600.ttf', true);
+        $this->AddFont('Serif', 'I', 'gelasio-italic.ttf', true);
+        $this->AddFont('Serif', 'BI', 'gelasio-bolditalic.ttf', true);
         $this->SetTitle($d['brand'] . ' — ' . $d['title'] . ' — ' . $d['subtitle'], true);
         $this->SetAuthor($d['brand'], true);
         $this->SetCreator($d['brand'], true);
@@ -46,7 +62,12 @@ final class ReportPdf extends tFPDF
         elseif ($what === 'fill') $this->SetFillColor($r, $g, $b);
         else $this->SetDrawColor($r, $g, $b);
     }
-    private function font(string $f, float $size, string $style = ''): void { $this->SetFont($f, $style, $size); }
+    private function font(string $f, float $size, string $style = ''): void
+    {
+        if ($f === 'Serif' && $style === '') $style = 'I';     // szeryf jest tylko kursywą (jak nagłówki motywu)
+        if ($f === 'Serif' && $style === 'B') $style = 'BI';
+        $this->SetFont($f, $style, $size);
+    }
     private function room(float $h): bool { return $this->GetY() + $h <= $this->PageBreakTrigger; }
     private function need(float $h): void { if (!$this->room($h)) $this->AddPage(); }
     private function periodShort(): string
@@ -66,47 +87,135 @@ final class ReportPdf extends tFPDF
         $this->col($c, 'fill');
         $this->Ellipse($x, $y, $r, $r);
     }
-    private function Ellipse(float $x, float $y, float $rx, float $ry): void
+    private function Ellipse(float $x, float $y, float $rx, float $ry, string $op = 'f'): void
     {
-        // okrąg z czterech krzywych Béziera (wypełniony)
+        // okrąg z czterech krzywych Béziera
         $k = $this->k; $hp = $this->h; $lx = 4 / 3 * (M_SQRT2 - 1) * $rx; $ly = 4 / 3 * (M_SQRT2 - 1) * $ry;
         $o = sprintf('%.2F %.2F m ', ($x + $rx) * $k, ($hp - $y) * $k);
         $o .= sprintf('%.2F %.2F %.2F %.2F %.2F %.2F c ', ($x + $rx) * $k, ($hp - ($y - $ly)) * $k, ($x + $lx) * $k, ($hp - ($y - $ry)) * $k, $x * $k, ($hp - ($y - $ry)) * $k);
         $o .= sprintf('%.2F %.2F %.2F %.2F %.2F %.2F c ', ($x - $lx) * $k, ($hp - ($y - $ry)) * $k, ($x - $rx) * $k, ($hp - ($y - $ly)) * $k, ($x - $rx) * $k, ($hp - $y) * $k);
         $o .= sprintf('%.2F %.2F %.2F %.2F %.2F %.2F c ', ($x - $rx) * $k, ($hp - ($y + $ly)) * $k, ($x - $lx) * $k, ($hp - ($y + $ry)) * $k, $x * $k, ($hp - ($y + $ry)) * $k);
-        $o .= sprintf('%.2F %.2F %.2F %.2F %.2F %.2F c f', ($x + $lx) * $k, ($hp - ($y + $ry)) * $k, ($x + $rx) * $k, ($hp - ($y + $ly)) * $k, ($x + $rx) * $k, ($hp - $y) * $k);
+        $o .= sprintf('%.2F %.2F %.2F %.2F %.2F %.2F c %s', ($x + $lx) * $k, ($hp - ($y + $ry)) * $k, ($x + $rx) * $k, ($hp - ($y + $ly)) * $k, ($x + $rx) * $k, ($hp - $y) * $k, $op);
         $this->_out($o);
     }
-    /** Prostokąt z zaokrąglonymi rogami (wypełniony). */
-    private function RoundRect(float $x, float $y, float $w, float $h, float $r): void
+    /** Prostokąt z zaokrąglonymi rogami. $op: 'f' wypełnienie, 'S' obrys, 'B' oba, 'W n' ścieżka przycinania. */
+    private function RoundRect(float $x, float $y, float $w, float $h, float $r, string $op = 'f'): void
     {
+        $r = min($r, $w / 2, $h / 2);
         $k = $this->k; $hp = $this->h; $c = 4 / 3 * (M_SQRT2 - 1) * $r;
         $p = static fn($a, $b) => sprintf('%.2F %.2F', $a * $k, ($hp - $b) * $k);
         $o = $p($x + $r, $y) . ' m ' . $p($x + $w - $r, $y) . ' l ';
         $o .= $p($x + $w - $r + $c, $y) . ' ' . $p($x + $w, $y + $r - $c) . ' ' . $p($x + $w, $y + $r) . ' c ';
         $o .= $p($x + $w, $y + $h - $r) . ' l ' . $p($x + $w, $y + $h - $r + $c) . ' ' . $p($x + $w - $r + $c, $y + $h) . ' ' . $p($x + $w - $r, $y + $h) . ' c ';
         $o .= $p($x + $r, $y + $h) . ' l ' . $p($x + $r - $c, $y + $h) . ' ' . $p($x, $y + $h - $r + $c) . ' ' . $p($x, $y + $h - $r) . ' c ';
-        $o .= $p($x, $y + $r) . ' l ' . $p($x, $y + $r - $c) . ' ' . $p($x + $r - $c, $y) . ' ' . $p($x + $r, $y) . ' c f';
+        $o .= $p($x, $y + $r) . ' l ' . $p($x, $y + $r - $c) . ' ' . $p($x + $r - $c, $y) . ' ' . $p($x + $r, $y) . ' c h ' . $op;
         $this->_out($o);
+    }
+    /** Linia przerywana / kropkowana (null = ciągła). */
+    private function dash(?float $on = null, float $off = 0, bool $round = false): void
+    {
+        $this->_out($on === null ? '[] 0 d 0 J' : sprintf('[%.2F %.2F] 0 d %d J', $on * $this->k, $off * $this->k, $round ? 1 : 0));
+    }
+    private function dotted(float $x1, float $y, float $x2, string $c = 'brd', float $lw = 0.35): void
+    {
+        if ($x2 - $x1 < 1) return;
+        $this->col($c, 'draw'); $this->SetLineWidth($lw);
+        $this->dash(0.01, 1.1, true);
+        $this->Line($x1, $y, $x2, $y);
+        $this->dash();
+    }
+    /** Ścieżka SVG (M L H V C S Z, małe litery = względne) w skali $sx,$sy od punktu ($ox,$oy). */
+    private function path(string $d, float $ox, float $oy, float $sx, float $sy, string $op = 'f'): void
+    {
+        preg_match_all('/([MLHVCSZmlhvcsz])([^MLHVCSZmlhvcsz]*)/', $d, $m, PREG_SET_ORDER);
+        $k = $this->k; $H = $this->h; $cx = $cy = $x0 = $y0 = 0.0; $last = null; $o = '';
+        $P = static fn($x, $y) => sprintf('%.2F %.2F', ($ox + $x * $sx) * $k, ($H - ($oy + $y * $sy)) * $k);
+        foreach ($m as [, $cmd, $args]) {
+            preg_match_all('/-?(?:\d+\.?\d*|\.\d+)/', $args, $n);
+            $v = array_map('floatval', $n[0]); $rel = ctype_lower($cmd); $C = strtoupper($cmd); $nv = count($v);
+            $ax = $rel ? $cx : 0.0; $ay = $rel ? $cy : 0.0;
+            if ($C === 'M' || $C === 'L') {
+                for ($i = 0; $i + 1 < $nv; $i += 2) {
+                    $ax = $rel ? $cx : 0.0; $ay = $rel ? $cy : 0.0;
+                    $cx = $v[$i] + $ax; $cy = $v[$i + 1] + $ay;
+                    $o .= $P($cx, $cy) . (($C === 'M' && $i === 0) ? ' m ' : ' l ');
+                    if ($C === 'M' && $i === 0) { $x0 = $cx; $y0 = $cy; }
+                }
+                $last = null;
+            } elseif ($C === 'H' || $C === 'V') {
+                foreach ($v as $q) { if ($C === 'H') $cx = $q + ($rel ? $cx : 0); else $cy = $q + ($rel ? $cy : 0); $o .= $P($cx, $cy) . ' l '; }
+                $last = null;
+            } elseif ($C === 'C') {
+                for ($i = 0; $i + 5 < $nv; $i += 6) {
+                    $ax = $rel ? $cx : 0.0; $ay = $rel ? $cy : 0.0;
+                    $x1 = $v[$i] + $ax; $y1 = $v[$i + 1] + $ay; $x2 = $v[$i + 2] + $ax; $y2 = $v[$i + 3] + $ay;
+                    $cx = $v[$i + 4] + $ax; $cy = $v[$i + 5] + $ay;
+                    $o .= $P($x1, $y1) . ' ' . $P($x2, $y2) . ' ' . $P($cx, $cy) . ' c ';
+                    $last = [$x2, $y2];
+                }
+            } elseif ($C === 'S') {
+                for ($i = 0; $i + 3 < $nv; $i += 4) {
+                    $ax = $rel ? $cx : 0.0; $ay = $rel ? $cy : 0.0;
+                    $x1 = $last ? 2 * $cx - $last[0] : $cx; $y1 = $last ? 2 * $cy - $last[1] : $cy;
+                    $x2 = $v[$i] + $ax; $y2 = $v[$i + 1] + $ay;
+                    $cx = $v[$i + 2] + $ax; $cy = $v[$i + 3] + $ay;
+                    $o .= $P($x1, $y1) . ' ' . $P($x2, $y2) . ' ' . $P($cx, $cy) . ' c ';
+                    $last = [$x2, $y2];
+                }
+            } elseif ($C === 'Z') {
+                $o .= 'h '; $cx = $x0; $cy = $y0; $last = null;
+            }
+        }
+        $this->_out($o . $op);
+    }
+    /** Listek z logo strony (rozmiar = bok kwadratu w mm). */
+    private function leaf(float $x, float $y, float $size, string $c = 'acc', string $stem = 'paper'): void
+    {
+        $s = $size / 24;
+        $this->col($c, 'fill'); $this->path(self::LEAF, $x, $y, $s, $s, 'f');
+        $this->col($stem, 'draw'); $this->SetLineWidth(max(0.15, $size * 0.05));
+        $this->_out('1 J'); $this->path(self::LEAF_STEM, $x, $y, $s, $s, 'S'); $this->_out('0 J');
+    }
+    /** Wzgórza z choinkami (jak w karcie „hero” strony). */
+    private function hills(float $x, float $y, float $w, float $h, string $back, string $front, bool $trees = true): void
+    {
+        $sx = $w / 400; $sy = $h / 90;
+        $this->col($back, 'fill'); $this->path(self::HILL_BACK, $x, $y, $sx, $sy);
+        $this->col($front, 'fill'); $this->path(self::HILL_FRONT, $x, $y, $sx, $sy);
+        if ($trees) { $this->col($front, 'fill'); foreach (self::TREES as $t) $this->path($t, $x, $y, $sx, $sy); }
+    }
+    /** Kremowa karta: płaski cień pod spodem i przerywana ramka (jak .card w motywie). */
+    private function card(float $x, float $y, float $w, float $h, float $r = 3.2): void
+    {
+        $this->col('shadow', 'fill'); $this->RoundRect($x, $y + 1.1, $w, $h, $r);
+        $this->col('card', 'fill'); $this->col('brd', 'draw'); $this->SetLineWidth(0.3);
+        $this->dash(1.0, 0.7);
+        $this->RoundRect($x, $y, $w, $h, $r, 'B');
+        $this->dash();
     }
 
     /* ------------------------- nagłówek i stopka --------------------------- */
     function Header()
     {
+        // tło: ciepły papier na całej stronie
+        $this->col('paper', 'fill'); $this->Rect(0, 0, $this->w, $this->h, 'F');
         if ($this->bare) return;
-        $this->font('Manrope', 7.5, 'B'); $this->col('accInk');
-        $this->SetXY(14, 8);
-        $this->Cell($this->W / 2, 4, $this->d['brand'] . ' · ' . $this->d['child'], 0, 0, 'L');
-        $this->font('Manrope', 7.5); $this->col('muted');
-        $this->Cell($this->W / 2, 4, $this->d['title'] . ' · ' . $this->periodShort(), 0, 0, 'R');
-        $this->col('rule', 'draw'); $this->SetLineWidth(0.2);
-        $this->Line(14, 13.2, 196, 13.2);
-        $this->SetY(17);
+        $this->leaf(14, 7.3, 4.6, 'acc', 'paper');
+        $this->font('Serif', 8.6, 'BI'); $this->col('accInk');
+        $this->SetXY(19.6, 7.6);
+        $this->Cell($this->W / 2, 4.4, $this->d['brand'] . ' · ' . $this->d['child'], 0, 0, 'L');
+        $this->font('Serif', 8, 'I'); $this->col('muted');
+        $this->SetXY(14, 7.6);
+        $this->Cell($this->W, 4.4, $this->d['title'] . ' · ' . $this->periodShort(), 0, 0, 'R');
+        $this->dotted(14, 13.6, 196);
+        $this->SetY(18);
     }
     function Footer()
     {
-        $this->SetY(-11);
-        $this->font('Manrope', 7); $this->col('faint');
+        // łagodne wzgórza na dole każdej strony
+        $this->hills(0, $this->h - 12, $this->w, 13, 'sage1', 'sage2');
+        $this->SetY(-17.2);
+        $this->font('Serif', 7.6, 'I'); $this->col('muted');
         $this->Cell($this->W / 2, 4, 'Wygenerowano ' . $this->d['generated'], 0, 0, 'L');
         $this->Cell($this->W / 2, 4, 'Strona ' . $this->PageNo() . ' z {nb}', 0, 0, 'R');
     }
@@ -114,144 +223,167 @@ final class ReportPdf extends tFPDF
     /* ------------------------------ sekcje --------------------------------- */
     private function section(string $title, string $note = '', float $minAfter = 24): void
     {
-        $this->need(12 + $minAfter);
-        $this->Ln(3);
+        $this->need(14 + $minAfter);
+        $this->Ln(4);
         $y = $this->GetY();
-        $this->col('acc', 'fill'); $this->RoundRect(14, $y + 1.2, 1.4, 4.6, 0.7);
-        $this->SetXY(17.5, $y);
-        $this->font('Sora', 12); $this->col('ink');
-        $this->Cell(0, 7, $title, 0, 0, 'L');
+        $this->font('Serif', 15.5, 'BI'); $this->col('ink');
+        $tw = $this->GetStringWidth($title);
+        $this->SetXY(14, $y);
+        $this->Cell($tw + 1, 8, $title, 0, 0, 'L');
+        $this->leaf(14 + $tw + 2.2, $y + 1.6, 5.2, 'acc', 'paper');
+        $end = 196;
         if ($note !== '') {
-            $this->font('Manrope', 7.5); $this->col('muted');
-            $this->SetXY(14, $y + 0.6);
-            $this->Cell($this->W, 7, $note, 0, 0, 'R');
+            $this->font('Serif', 8, 'I'); $this->col('muted');
+            $nw = $this->GetStringWidth($note);
+            $this->SetXY(196 - $nw - 0.5, $y + 1.2);
+            $this->Cell($nw + 0.5, 7, $note, 0, 0, 'R');
+            $end = 196 - $nw - 3;
         }
-        $this->SetY($y + 9);
+        $this->dotted(14 + $tw + 9.5, $y + 5.6, $end);
+        $this->SetY($y + 11);
+    }
+
+    /** Zielona karta tytułowa ze wzgórzami (jak „hero” na stronie startowej). */
+    private function hero(string $title, string $subtitle, string $meta): void
+    {
+        $d = $this->d;
+        $x = 14; $y = 12; $w = $this->W; $h = 56; $r = 6;
+        // cień i karta
+        $this->col('shadow', 'fill'); $this->RoundRect($x, $y + 1.6, $w, $h, $r);
+        $this->_out('q');
+        $this->RoundRect($x, $y, $w, $h, $r, 'W n');
+        $this->col('hero', 'fill'); $this->Rect($x, $y, $w, $h, 'F');
+        // jaśniejsza poświata u góry (zamiast gradientu)
+        $this->SetFillColor(88, 150, 108); $this->Ellipse($x + $w * 0.78, $y - 6, 70, 26);
+        $this->hills($x - 2, $y + $h - 21, $w + 4, 21, 'hill1', 'hill2');
+        $this->_out('Q');
+        // znak: kremowe kółko z listkiem
+        $this->col('cream', 'fill'); $this->Ellipse($x + 10.5, $y + 10.5, 5.2, 5.2);
+        $this->leaf($x + 7.1, $y + 7.1, 6.8, 'acc', 'cream');
+        $this->font('Serif', 10, 'BI'); $this->col('cream');
+        $this->SetXY($x + 18, $y + 7.6); $this->Cell(120, 5.6, $d['brand'] . ' · ' . $d['child'], 0, 0);
+        $this->font('Serif', 26, 'BI');
+        $this->SetXY($x + 8, $y + 17); $this->Cell($w - 16, 12, $title, 0, 0);
+        $this->font('Manrope', 12.5, 'B');
+        $this->SetXY($x + 8, $y + 29.5); $this->Cell($w - 16, 7, $subtitle, 0, 0);
+        $this->font('Manrope', 8.4); $this->col('creamSoft');
+        $this->SetXY($x + 8, $y + 37.2); $this->MultiCell($w - 16, 4.4, $meta);
+        $this->SetY($y + $h + 5);
     }
 
     private function titleBlock(): void
     {
         $d = $this->d;
-        $this->SetY(14);
-        $this->col('accInk'); $this->font('Sora', 9.5);
-        $this->Cell(0, 5, $d['brand'] . ' · ' . $d['child'], 0, 1);
-        $this->Ln(1.5);
-        $this->col('ink'); $this->font('Sora', 22);
-        $this->Cell(0, 10, $d['title'], 0, 1);
-        $this->col('ink2'); $this->font('Manrope', 12.5, 'B');
-        $this->Cell(0, 7, $d['subtitle'], 0, 1);
         $meta = [];
         if ($d['ageLine'] !== '') $meta[] = $d['ageLine'];
         if ($d['range'] !== 'day') $meta[] = $d['totals']['days'] . ' dni, w tym ' . $d['totals']['activeDays'] . ' z wpisami';
         $meta[] = Report::plural($d['totals']['entries'], 'wpis', 'wpisy', 'wpisów');
         if ($d['partial']) $meta[] = ($d['range'] === 'day' ? 'dzień' : 'okres') . ' w toku — dane do ' . substr($d['generated'], 11);
-        $this->col('muted'); $this->font('Manrope', 8.5);
-        $this->MultiCell(0, 4.6, implode(' · ', $meta));
-        $this->Ln(2);
-        $this->col('rule', 'draw'); $this->SetLineWidth(0.3);
-        $this->Line(14, $this->GetY(), 196, $this->GetY());
-        $this->Ln(3);
+        $this->hero($d['title'], $d['subtitle'], implode(' · ', $meta));
     }
 
     /** Kafelki podsumowania: [label, value, sub, color]. */
     private function tiles(array $tiles, int $perRow = 5): void
     {
-        $gap = 3; $w = ($this->W - $gap * ($perRow - 1)) / $perRow; $h = 21;
+        $gap = 3.2; $w = ($this->W - $gap * ($perRow - 1)) / $perRow; $h = 24;
         $rows = array_chunk($tiles, $perRow);
-        $this->need(count($rows) * ($h + $gap));
+        $this->need(count($rows) * ($h + $gap + 1));
         foreach ($rows as $row) {
             $y = $this->GetY();
             foreach ($row as $i => [$label, $value, $sub, $c]) {
                 $x = 14 + $i * ($w + $gap);
-                $this->col('tile', 'fill'); $this->RoundRect($x, $y, $w, $h, 2.2);
-                $this->col($c, 'fill'); $this->RoundRect($x + 3, $y + 3.4, 1.4, 3.2, 0.7);
-                $this->SetXY($x + 5.6, $y + 2.6); $this->font('Manrope', 7.3, 'B'); $this->col('muted');
-                $this->Cell($w - 7, 4, $this->fit($label, $w - 7), 0, 0);
-                $size = 14.5; $this->font('Sora', $size);
-                while ($size > 9 && $this->GetStringWidth($value) > $w - 6) { $size -= 0.5; $this->font('Sora', $size); }
-                $this->SetXY($x + 3, $y + 7.6); $this->col('ink');
-                $this->Cell($w - 6, 7, $value, 0, 0);
-                $this->SetXY($x + 3, $y + 14.6); $this->font('Manrope', 6.8); $this->col('muted');
-                $this->Cell($w - 6, 4, $this->fit($sub, $w - 6), 0, 0);
+                $this->card($x, $y, $w, $h, 3.4);
+                $this->dot($x + 4.9, $y + 5.3, 2.2, $c);
+                $this->col('card', 'fill'); $this->Ellipse($x + 4.9, $y + 5.3, 0.75, 0.75);
+                $this->SetXY($x + 8.2, $y + 3); $this->font('Serif', 8.8, 'I'); $this->col('muted');
+                $this->Cell($w - 9.5, 4.6, $this->fit($label, $w - 9.5), 0, 0);
+                $size = 16.5; $this->font('Serif', $size, 'BI');
+                while ($size > 9 && $this->GetStringWidth($value) > $w - 7) { $size -= 0.5; $this->font('Serif', $size, 'BI'); }
+                $this->SetXY($x + 3.4, $y + 9.2); $this->col('ink');
+                $this->Cell($w - 6.8, 7.6, $value, 0, 0);
+                $this->SetXY($x + 3.4, $y + 17.3); $this->font('Manrope', 6.8); $this->col('muted');
+                $this->Cell($w - 6.8, 4, $this->fit($sub, $w - 6.8), 0, 0);
             }
-            $this->SetY($y + $h + $gap);
+            $this->SetY($y + $h + $gap + 0.8);
         }
     }
 
-    /** Lista „etykieta — wartość” w dwóch kolumnach. */
+    /** Lista „etykieta — wartość” w dwóch kolumnach, na kremowej karcie. */
     private function facts(array $pairs): void
     {
-        $colW = ($this->W - 6) / 2; $lh = 5.4;
+        $pad = 4.5; $colW = ($this->W - 2 * $pad - 8) / 2; $lh = 6.1;
         $half = (int)ceil(count($pairs) / 2);
         $cols = [array_slice($pairs, 0, $half), array_slice($pairs, $half)];
-        $this->need(min($half, 6) * $lh + 2);
-        $y0 = $this->GetY(); $yMax = $y0;
+        $h = $half * $lh + 5;
+        $this->need($h + 3);
+        $y0 = $this->GetY();
+        $this->card(14, $y0, $this->W, $h);
         foreach ($cols as $ci => $list) {
-            $y = $y0; $x = 14 + $ci * ($colW + 6);
-            foreach ($list as [$k, $v]) {
-                if ($y + $lh > $this->PageBreakTrigger) { $this->AddPage(); $y = $this->GetY(); $y0 = $y; }
-                $this->SetXY($x, $y); $this->font('Manrope', 8.3); $this->col('muted');
-                $this->Cell($colW * 0.42, $lh, $this->fit($k, $colW * 0.42 - 1), 0, 0);
+            $y = $y0 + 2.5; $x = 14 + $pad + $ci * ($colW + 8);
+            foreach ($list as $ri => [$k, $v]) {
+                $this->SetXY($x, $y); $this->font('Serif', 8.8, 'I'); $this->col('muted');
+                $this->Cell($colW * 0.47, $lh, $this->fit($k, $colW * 0.47 - 1), 0, 0);
                 $this->font('Manrope', 8.3, 'B'); $this->col('ink');
-                $this->Cell($colW * 0.58, $lh, $this->fit($v, $colW * 0.58), 0, 0);
-                $this->col('rule', 'draw'); $this->SetLineWidth(0.1);
-                $this->Line($x, $y + $lh, $x + $colW, $y + $lh);
+                $this->Cell($colW * 0.53, $lh, $this->fit($v, $colW * 0.53), 0, 0);
+                if ($ri < count($list) - 1) $this->dotted($x, $y + $lh, $x + $colW, 'brd', 0.3);
                 $y += $lh;
             }
-            $yMax = max($yMax, $y);
         }
-        $this->SetY($yMax + 2);
+        $this->SetY($y0 + $h + 3);
     }
 
-    /** Tabela z powtarzanym nagłówkiem. $cols: [tytuł, szerokość, wyrównanie]; wiersz może mieć '_style' => 'sum'|'sub'. */
+    /** Tabela z powtarzanym nagłówkiem. $cols: [tytuł, szerokość, wyrównanie]; wiersz może mieć '_style' => 'sum'. */
     private function table(array $cols, array $rows, float $rh = 5.2, float $size = 7.8, ?callable $onRow = null): void
     {
         $total = array_sum(array_column($cols, 1));
         $scale = $this->W / $total;
         $head = function () use ($cols, $scale, $size) {
-            $this->col('head', 'fill'); $this->font('Manrope', $size - 0.6, 'B'); $this->col('ink2');
             $x = 14; $y = $this->GetY();
-            $this->RoundRect(14, $y, $this->W, 6, 1.2);
-            foreach ($cols as [$t, $w, $a]) { $this->SetXY($x + 1.2, $y); $this->Cell($w * $scale - 2.4, 6, $this->fit($t, $w * $scale - 2.4), 0, 0, $a); $x += $w * $scale; }
-            $this->SetY($y + 6.6);
+            $this->col('card2', 'fill'); $this->RoundRect(14, $y, $this->W, 6.6, 2.2);
+            $this->font('Manrope', $size - 0.6, 'B'); $this->col('ink2');
+            foreach ($cols as [$t, $w, $a]) { $this->SetXY($x + 1.4, $y + 0.3); $this->Cell($w * $scale - 2.8, 6, $this->fit($t, $w * $scale - 2.8), 0, 0, $a); $x += $w * $scale; }
+            $this->SetY($y + 7.4);
         };
-        $this->need(6.6 + $rh * min(3, count($rows)));
+        $this->need(7.4 + $rh * min(3, count($rows)));
         $head();
+        $n = count($rows);
         foreach ($rows as $ri => $r) {
             if (!$this->room($rh)) { $this->AddPage(); $head(); }
             $style = $r['_style'] ?? ''; unset($r['_style']);
             $y = $this->GetY(); $x = 14;
-            if ($style === 'sum') { $this->col('tile', 'fill'); $this->Rect(14, $y, $this->W, $rh, 'F'); }
-            elseif ($ri % 2 === 1) { $this->col('zebra', 'fill'); $this->Rect(14, $y, $this->W, $rh, 'F'); }
+            if ($style === 'sum') { $this->col('card2', 'fill'); $this->RoundRect(14, $y + 0.4, $this->W, $rh, 1.8); }
+            elseif ($ri % 2 === 0) { $this->col('card', 'fill'); $this->RoundRect(14, $y, $this->W, $rh, 1.4); }
             foreach (array_values($r) as $ci => $v) {
                 [, $w, $a] = $cols[$ci];
-                $cw = $w * $scale - 2.4;
+                $cw = $w * $scale - 2.8;
                 $this->font('Manrope', $size, ($style === 'sum' || $ci === 0) ? 'B' : '');
                 $this->col($style === 'sum' || $ci === 0 ? 'ink' : 'ink2');
                 if ($v === '—') $this->col('faint');
-                $this->SetXY($x + 1.2, $y);
+                $this->SetXY($x + 1.4, $y + ($style === 'sum' ? 0.4 : 0));
                 $this->Cell($cw, $rh, $this->fit((string)$v, $cw), 0, 0, $a);
                 $x += $w * $scale;
             }
             if ($onRow !== null) $onRow($ri, $y, $rh);
-            $this->SetY($y + $rh);
+            $this->SetY($y + $rh + ($style === 'sum' ? 0.4 : 0));
         }
-        $this->Ln(2);
+        $this->Ln(2.5);
     }
 
-    /** Słupki dzień po dniu. $series: [[nazwa, wartości[], kolor]] (stos, gdy $stacked). */
+    /** Słupki dzień po dniu na karcie. $series: [[nazwa, wartości[], kolor]] (stos, gdy $stacked). */
     private function bars(string $title, array $labels, array $series, bool $stacked, callable $fmt, float $h = 38): void
     {
-        $this->need($h + 14);
-        $y0 = $this->GetY(); $x0 = 14 + 11; $w = $this->W - 11; $top = $y0 + 6; $ch = $h - 12;
+        $this->need($h + 4);
+        $y0 = $this->GetY();
+        $this->card(14, $y0, $this->W, $h);
+        $x0 = 14 + 4 + 10; $w = $this->W - 8 - 10; $top = $y0 + 10.5; $ch = $h - 18;
         // tytuł + legenda
-        $this->SetXY(14, $y0); $this->font('Manrope', 8, 'B'); $this->col('ink2');
-        $this->Cell(80, 4.5, $title, 0, 0);
-        $lx = 196;
+        $this->SetXY(18, $y0 + 2.8); $this->font('Serif', 10, 'BI'); $this->col('ink');
+        $this->Cell(90, 5, $title, 0, 0);
+        $lx = 192;
         foreach (array_reverse($series) as [$name, , $c]) {
-            $this->font('Manrope', 7); $tw = $this->GetStringWidth($name);
-            $lx -= $tw + 6; $this->dot($lx + 1.4, $y0 + 2.3, 1.1, $c);
-            $this->SetXY($lx + 3.2, $y0); $this->col('muted'); $this->Cell($tw + 1, 4.5, $name, 0, 0);
+            $this->font('Serif', 8, 'I'); $tw = $this->GetStringWidth($name);
+            $lx -= $tw + 6.5; $this->dot($lx + 1.5, $y0 + 5.4, 1.4, $c);
+            $this->SetXY($lx + 3.6, $y0 + 3); $this->col('muted'); $this->Cell($tw + 1, 5, $name, 0, 0);
         }
         $n = count($labels);
         $max = 0.0;
@@ -263,65 +395,70 @@ final class ReportPdf extends tFPDF
         $mag = 10 ** floor(log10($max)); $step = $mag;
         foreach ([1, 2, 2.5, 5, 10] as $f) { if ($max / ($f * $mag) <= 4) { $step = $f * $mag; break; } }
         $ymax = ceil($max / $step) * $step;
-        // siatka
-        $this->SetLineWidth(0.1); $this->col('rule', 'draw');
+        // siatka (kropki) i oś
         for ($v = 0; $v <= $ymax + 1e-9; $v += $step) {
             $yy = $top + $ch - $v / $ymax * $ch;
-            $this->Line($x0, $yy, $x0 + $w, $yy);
+            if ($v > 0) $this->dotted($x0, $yy, $x0 + $w, 'brd', 0.3);
             $this->font('Manrope', 6.3); $this->col('faint');
-            $this->SetXY(14, $yy - 2); $this->Cell(10, 4, $fmt($v), 0, 0, 'R');
+            $this->SetXY(16, $yy - 2); $this->Cell(10.5, 4, $fmt($v), 0, 0, 'R');
         }
-        // słupki
-        $slot = $w / max(1, $n); $bw = max(0.35, min(9, $slot * 0.66));
+        $this->col('brd', 'draw'); $this->SetLineWidth(0.35); $this->Line($x0, $top + $ch, $x0 + $w, $top + $ch);
+        // słupki (zaokrąglone, jak na stronie)
+        $slot = $w / max(1, $n); $bw = max(0.35, min(9, $slot * 0.64));
+        $k = count($series);
         for ($i = 0; $i < $n; $i++) {
-            $bx = $x0 + $i * $slot + ($slot - ($stacked ? $bw : $bw)) / 2;
+            $bx = $x0 + $i * $slot + ($slot - $bw) / 2;
             $acc = 0.0;
-            $k = count($series);
             foreach ($series as $si => [, $vals, $c]) {
                 $v = (float)($vals[$i] ?? 0);
                 if ($v <= 0) continue;
                 $bh = $v / $ymax * $ch;
                 $this->col($c, 'fill');
-                if ($stacked) { $this->Rect($bx, $top + $ch - ($acc + $v) / $ymax * $ch, $bw, $bh, 'F'); $acc += $v; }
-                else { $sw = $bw / $k; $this->Rect($bx + $si * $sw, $top + $ch - $bh, $sw, $bh, 'F'); }
+                if ($stacked) { $this->RoundRect($bx, $top + $ch - ($acc + $v) / $ymax * $ch, $bw, $bh, min(0.9, $bw / 2.4)); $acc += $v; }
+                elseif ($bw / $k >= 0.9) { $sw = $bw / $k; $this->RoundRect($bx + $si * $sw + 0.1, $top + $ch - $bh, max(0.25, $sw - 0.2), $bh, min(0.9, $sw / 2.4)); }
+                else {
+                    // gęsty wykres (wiele dni): kolejne serie węższym słupkiem na tle pierwszej, żeby nie zlewały się w paski
+                    $ww = $si === 0 ? $bw : $bw * 0.5;
+                    $this->RoundRect($bx + ($bw - $ww) / 2, $top + $ch - $bh, $ww, $bh, min(0.9, $ww / 2.4));
+                }
             }
         }
         // etykiety osi X (co n-tą, żeby się mieściły)
         $this->font('Manrope', 6.2); $this->col('muted');
         $lw = 9.0; $every = max(1, (int)ceil($lw / $slot));
         for ($i = 0; $i < $n; $i += $every) {
-            $this->SetXY($x0 + $i * $slot + $slot / 2 - $lw / 2, $top + $ch + 0.8);
+            $this->SetXY($x0 + $i * $slot + $slot / 2 - $lw / 2, $top + $ch + 1);
             $this->Cell($lw, 3.5, $labels[$i], 0, 0, 'C');
         }
-        $this->SetY($y0 + $h + 2);
+        $this->SetY($y0 + $h + 3.5);
     }
 
-    /** Oś doby (raport dzienny): pasy Sen / Karmienie / Butelka / Pieluchy / Inne. */
+    /** Oś doby (raport dzienny) na karcie: pasy Sen / Karmienie / Butelka / Pieluchy / Inne, noc w tle. */
     private function dayLanes(): void
     {
         $d = $this->d; $day = $d['from'];
         $lanes = ['Sen', 'Karmienie', 'Butelka', 'Pieluchy', 'Inne'];
-        $lh = 6.2; $x0 = 14 + 19; $w = $this->W - 19; $h = count($lanes) * $lh + 9;
+        $lh = 6.6; $x0 = 14 + 4 + 18; $w = $this->W - 8 - 18; $ch = count($lanes) * $lh; $h = $ch + 20;
         $this->need($h + 4);
-        $y0 = $this->GetY();
+        $y = $this->GetY();
+        $this->card(14, $y, $this->W, $h);
+        $y0 = $y + 4;
         $dayStart = strtotime($day . ' 00:00'); $dayEnd = $dayStart + 86400;
         $X = static fn(int $ts) => $x0 + max(0, min(1, ($ts - $dayStart) / 86400)) * $w;
-        // tło pasów i siatka godzin
+        // noc w tle (21–7), pasy, nazwy
+        $this->col('night', 'fill');
+        $this->RoundRect($x0, $y0, $w * 7 / 24, $ch, 1.6);
+        $this->RoundRect($x0 + $w * 21 / 24, $y0, $w * 3 / 24, $ch, 1.6);
         foreach ($lanes as $i => $name) {
             $yy = $y0 + $i * $lh;
-            if ($i % 2 === 0) { $this->col('zebra', 'fill'); $this->Rect($x0, $yy, $w, $lh, 'F'); }
-            $this->SetXY(14, $yy); $this->font('Manrope', 7.2, 'B'); $this->col('ink2');
-            $this->Cell(18, $lh, $name, 0, 0, 'R');
+            $this->SetXY(16, $yy); $this->font('Serif', 8.6, 'I'); $this->col('ink2');
+            $this->Cell(18.5, $lh, $name, 0, 0, 'R');
+            if ($i > 0) $this->dotted($x0, $yy, $x0 + $w, 'brd', 0.25);
         }
-        // noc w tle (21–7)
-        $this->col('head', 'fill');
-        $this->Rect($x0, $y0 + count($lanes) * $lh, $w * 7 / 24, 1.2, 'F');
-        $this->Rect($x0 + $w * 21 / 24, $y0 + count($lanes) * $lh, $w * 3 / 24, 1.2, 'F');
-        $this->SetLineWidth(0.1); $this->col('rule', 'draw');
         for ($hr = 0; $hr <= 24; $hr += 3) {
             $xx = $x0 + $w * $hr / 24;
-            $this->Line($xx, $y0, $xx, $y0 + count($lanes) * $lh);
-            $this->SetXY($xx - 5, $y0 + count($lanes) * $lh + 1.6); $this->font('Manrope', 6.4); $this->col('muted');
+            $this->col('brd', 'draw'); $this->SetLineWidth(0.15); $this->Line($xx, $y0, $xx, $y0 + $ch + 0.8);
+            $this->SetXY($xx - 5, $y0 + $ch + 1.4); $this->font('Manrope', 6.4); $this->col('muted');
             $this->Cell(10, 3.5, $hr . ':00', 0, 0, 'C');
         }
         // sen
@@ -329,7 +466,7 @@ final class ReportPdf extends tFPDF
             if ($s['stop'] <= $dayStart || $s['start'] >= $dayEnd) continue;
             $a = $X($s['start']); $b = $X($s['stop']);
             $this->col($s['open'] ? 'sleepL' : 'sleep', 'fill');
-            $this->RoundRect($a, $y0 + 1.4, max(0.8, $b - $a), $lh - 2.8, 0.8);
+            $this->RoundRect($a, $y0 + 1.3, max(0.9, $b - $a), $lh - 2.6, 1.6);
         }
         // zdarzenia
         foreach ($d['log'] as $e) {
@@ -344,17 +481,17 @@ final class ReportPdf extends tFPDF
             if ($lane < 0) continue;
             $c = self::TYPE_COLOR[$e['type']] ?? 'ink2';
             $yy = $y0 + $lane * $lh + $lh / 2;
-            if ($lane === 1 || $lane === 2) { $this->col($c, 'fill'); $this->RoundRect($X($ts) - 0.55, $yy - 2, 1.1, 4, 0.5); }
-            else $this->dot($X($ts), $yy, 1.15, $c);
+            if ($lane === 1 || $lane === 2) { $this->col($c, 'fill'); $this->RoundRect($X($ts) - 0.65, $yy - 2.2, 1.3, 4.4, 0.65); }
+            else { $this->dot($X($ts), $yy, 1.35, $c); $this->col('card', 'fill'); $this->Ellipse($X($ts), $yy, 0.45, 0.45); }
             if ($lane === 2) {
-                $this->font('Manrope', 5.6); $this->col('milk');
-                $this->SetXY($X($ts) + 0.6, $yy - 3.1); $this->Cell(8, 2.6, (string)preg_replace('/ ml.*/', '', $e['detail']), 0, 0);
+                $this->font('Manrope', 5.8, 'B'); $this->col('milk');
+                $this->SetXY($X($ts) + 0.8, $yy - 3.3); $this->Cell(8, 2.6, (string)preg_replace('/ ml.*/', '', $e['detail']), 0, 0);
             }
         }
-        $this->SetY($y0 + $h);
-        $this->font('Manrope', 6.6); $this->col('faint');
-        $this->Cell(0, 3.5, 'Pasek pod osią: pora nocna (21:00–7:00). Jaśniejszy fiolet: sen trwający w chwili tworzenia raportu. Pieluchy: zielona mokra, brązowa brudna.', 0, 1);
-        $this->Ln(1);
+        // legenda
+        $this->SetXY(18, $y0 + $ch + 6.2); $this->font('Serif', 7.6, 'I'); $this->col('muted');
+        $this->Cell($this->W - 8, 4, 'Fioletowe tło: pora nocna 21:00–7:00 · jasny fiolet: sen trwający w chwili tworzenia raportu · pieluchy: zielona mokra, brązowa brudna', 0, 0, 'C');
+        $this->SetY($y + $h + 3.5);
     }
 
     /** Dziennik wpisów w dwóch kolumnach (z nagłówkami dni w raportach wielodniowych). */
@@ -372,12 +509,11 @@ final class ReportPdf extends tFPDF
             }
             $items[] = ['e', $e];
         }
-        if (!$items) { $this->font('Manrope', 9); $this->col('muted'); $this->Cell(0, 6, 'Brak wpisów w tym okresie.', 0, 1); return; }
-        $gap = 6; $cw = ($this->W - $gap) / 2; $rh = 4.5;
-        $col = 0; $yTop = $this->GetY(); $y = $yTop;
-        $this->need(12); $yTop = $this->GetY(); $y = $yTop;
+        if (!$items) { $this->font('Serif', 10, 'I'); $this->col('muted'); $this->Cell(0, 7, 'Brak wpisów w tym okresie.', 0, 1); return; }
+        $gap = 7; $cw = ($this->W - $gap) / 2; $rh = 4.7;
+        $this->need(14); $col = 0; $yTop = $this->GetY(); $y = $yTop;
         foreach ($items as $it) {
-            $ih = $it[0] === 'h' ? 6.4 : $rh;
+            $ih = $it[0] === 'h' ? 7.4 : $rh;
             // nagłówek dnia nie zostaje sam na dole kolumny
             $needH = $it[0] === 'h' ? $ih + $rh * 2 : $ih;
             if ($y + $needH > $this->PageBreakTrigger) {
@@ -386,23 +522,23 @@ final class ReportPdf extends tFPDF
             }
             $x = 14 + $col * ($cw + $gap);
             if ($it[0] === 'h') {
-                $this->col('head', 'fill'); $this->RoundRect($x, $y + 1, $cw, 5, 1);
-                $this->SetXY($x + 1.5, $y + 1); $this->font('Manrope', 7.6, 'B'); $this->col('ink');
-                $this->Cell($cw * 0.7, 5, $it[1], 0, 0);
-                $this->font('Manrope', 6.8); $this->col('muted');
-                $this->Cell($cw * 0.3 - 3, 5, $it[2], 0, 0, 'R');
+                $this->col('card2', 'fill'); $this->RoundRect($x, $y + 1.2, $cw, 5.6, 2.8);
+                $this->leaf($x + 1.8, $y + 2.2, 3.6, 'acc', 'card2');
+                $this->SetXY($x + 6.4, $y + 1.4); $this->font('Serif', 8.8, 'BI'); $this->col('ink');
+                $this->Cell($cw * 0.68, 5.2, $it[1], 0, 0);
+                $this->font('Serif', 7.6, 'I'); $this->col('muted');
+                $this->SetXY($x, $y + 1.4); $this->Cell($cw - 2.5, 5.2, $it[2], 0, 0, 'R');
             } else {
                 $e = $it[1];
-                $this->font('Manrope', 7.4, 'B'); $this->col($e['future'] ? 'faint' : 'ink');
-                $this->SetXY($x, $y); $this->Cell(10, $rh, $multi ? $e['time'] : $e['time'], 0, 0);
-                $this->dot($x + 11.6, $y + $rh / 2, 0.95, self::TYPE_COLOR[$e['type']] ?? 'ink2');
-                $this->SetXY($x + 13.4, $y); $this->font('Manrope', 7.4, 'B'); $this->col('ink2');
+                $this->font('Manrope', 7.5, 'B'); $this->col($e['future'] ? 'faint' : 'ink');
+                $this->SetXY($x + 0.6, $y); $this->Cell(10, $rh, $e['time'], 0, 0);
+                $this->dot($x + 12.4, $y + $rh / 2, 1.05, self::TYPE_COLOR[$e['type']] ?? 'ink2');
+                $this->SetXY($x + 14.2, $y); $this->font('Manrope', 7.5, 'B'); $this->col('ink2');
                 $this->Cell(21, $rh, $e['label'], 0, 0);
                 $this->font('Manrope', 7.2); $this->col('muted');
                 $det = $e['detail'] . ($e['future'] ? ($e['detail'] !== '' ? ' · ' : '') . 'zaplanowane' : '');
-                $this->Cell($cw - 35, $rh, $this->fit($det, $cw - 35), 0, 0);
-                $this->col('rule', 'draw'); $this->SetLineWidth(0.08);
-                $this->Line($x, $y + $rh, $x + $cw, $y + $rh);
+                $this->Cell($cw - 36, $rh, $this->fit($det, $cw - 36), 0, 0);
+                $this->dotted($x + 0.6, $y + $rh, $x + $cw, 'brd', 0.22);
             }
             $y += $ih;
         }
@@ -418,24 +554,11 @@ final class ReportPdf extends tFPDF
     {
         $this->d = $s;
         $this->bare = true; $this->AddPage(); $this->bare = false;
-        $this->SetY(14);
-        $this->col('accInk'); $this->font('Sora', 9.5);
-        $this->Cell(0, 5, $s['brand'] . ' · ' . $s['child'], 0, 1);
-        $this->Ln(1.5);
-        $this->col('ink'); $this->font('Sora', 22);
-        $this->Cell(0, 10, $s['title'], 0, 1);
-        $this->col('ink2'); $this->font('Manrope', 12.5, 'B');
-        $this->Cell(0, 7, $s['subtitle'], 0, 1);
         $n = count($s['periods']);
         $unit = ['day' => ['raport dzienny', 'raporty dzienne', 'raportów dziennych'], 'week' => ['raport tygodniowy', 'raporty tygodniowe', 'raportów tygodniowych'], 'month' => ['raport miesięczny', 'raporty miesięczne', 'raportów miesięcznych']][$s['range']];
-        $this->col('muted'); $this->font('Manrope', 8.5);
-        $this->MultiCell(0, 4.6, Report::plural($n, ...$unit) . ' po kolei, każdy od nowej strony · ' . Report::plural($s['entries'], 'wpis', 'wpisy', 'wpisów')
+        $this->hero($s['title'], $s['subtitle'], Report::plural($n, ...$unit) . ' po kolei, każdy od nowej strony · ' . Report::plural($s['entries'], 'wpis', 'wpisy', 'wpisów')
             . ($s['range'] !== 'day' ? ' · ' . ($s['range'] === 'week' ? 'tygodnie pn–nd' : 'miesiące kalendarzowe') . ' obejmujące wybrany zakres' : ''));
-        $this->Ln(2);
-        $this->col('rule', 'draw'); $this->SetLineWidth(0.3);
-        $this->Line(14, $this->GetY(), 196, $this->GetY());
-        $this->Ln(1);
-        $this->section('Zestawienie i spis', 'sen: średnio na dzień z wpisami; waga: ostatnie ważenie w okresie', 20);
+        $this->section('Zestawienie i spis', 'dotknij wiersza, by przejść do raportu', 20);
         $rows = []; $sum = ['e' => 0, 'f' => 0, 'ml' => 0, 'w' => 0, 'dd' => 0, 'sl' => 0, 'ad' => 0];
         foreach ($s['periods'] as $i => $d) {
             $t = $d['totals'];
