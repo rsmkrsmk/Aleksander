@@ -111,10 +111,17 @@ final class Report
      * Zbiera dane okresu. $nights: funkcja zwracająca analizy nocy z kamery (SleepStats::analyses)
      * albo null — wtedy raport nie ma sekcji nocy.
      */
-    public static function build(array $entries, string $range, string $date, DateTimeImmutable $now, ?callable $nights = null): array
+    public static function build(array $entries, string $range, string $date, DateTimeImmutable $now, ?callable $nights = null, ?array $span = null): array
     {
         if (!in_array($range, self::RANGES, true)) $range = 'day';
         [$from, $to, $partial] = self::period($range, $date, $entries, $now);
+        // 5.8.0: dowolny zakres [od, do] (porównania tygodni, rytm, ml/kg) — zamiast okresu kalendarzowego
+        if ($span !== null) {
+            $from = $now->setDate((int)substr($span[0], 0, 4), (int)substr($span[0], 5, 2), (int)substr($span[0], 8, 2))->setTime(0, 0, 0);
+            $to = $now->setDate((int)substr($span[1], 0, 4), (int)substr($span[1], 5, 2), (int)substr($span[1], 8, 2))->setTime(0, 0, 0);
+            if ($to < $from) [$from, $to] = [$to, $from];
+            $partial = $to >= $now->setTime(0, 0, 0);
+        }
         $fromIso = $from->format('Y-m-d'); $toIso = $to->format('Y-m-d');
         $nowTs = $now->getTimestamp();
 
