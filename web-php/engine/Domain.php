@@ -46,7 +46,7 @@ final class Domain
     }
 
     /* ------------------------------- Wiek dziecka -------------------------------- */
-    private static function birthDate(): DateTimeImmutable
+    public static function birthDate(): DateTimeImmutable
     {
         return (new DateTimeImmutable())->setDate(Config::BIRTH_YEAR, Config::BIRTH_MONTH, Config::BIRTH_DAY)->setTime(12, 0, 0);
     }

@@ -20,6 +20,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 14. [Zmiany 5.5.0 — poprawki z przeglądu kodu (17.11.2026)](#14-zmiany-550--poprawki-z-przeglądu-kodu-17112026)
 15. [Raporty PDF (5.6.0, 5.12.2026)](#15-raporty-pdf-560-5122026)
 16. [Cykliczna wysyłka raportów e-mailem (5.7.0)](#16-cykliczna-wysyłka-raportów-e-mailem-570)
+17. [Spostrzeżenia: zmiany tygodnia, zasypianie i pobudka, centyl wagi, ml/kg (5.8.0)](#17-spostrzeżenia-zmiany-tygodnia-zasypianie-i-pobudka-centyl-wagi-mlkg-580)
 
 ---
 
@@ -121,7 +122,7 @@ Bez gita, przez **Menedżer plików** cPanel albo FTP. Pliki bierzesz z repo: Gi
 |---|---|
 | `web-php/ui/index.php`, `index.html`, `indexesp.html`, `app.js` | `/home/phpmapy1/public_html/` |
 | folder `web-php/ui/fonts/` (`sora.woff`, `manrope.woff`, licencje OFL; od 3.11.2026) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
-| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`, od 5.7.0 `ReportMailer.php` i `cron-raporty.php`) | `/home/phpmapy1/panel-engine/` |
+| `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`, od 5.7.0 `ReportMailer.php` i `cron-raporty.php`, od 5.8.0 `Insights.php`) | `/home/phpmapy1/panel-engine/` |
 | folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, od 5.6.2 `gelasio-italic.ttf` i `gelasio-bolditalic.ttf` oraz licencjami; `sora-600.ttf` z 5.6.0 nie jest już potrzebny) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
 
 **NIE nadpisuj:**
@@ -173,6 +174,7 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
 | `GET /api/report?range=day\|week\|month&from=RRRR-MM-DD&to=RRRR-MM-DD` | (od 5.6.1) **seria**: jeden PDF z raportami kolejnych dni / tygodni pn–nd / miesięcy z zakresu od–do, na początku zestawienie i klikalny spis (rozdział 15.1); limit 200 dni / 60 tygodni / 36 miesięcy, inaczej `400` z opisem |
 | `GET /api/report-info?range=…&from=…&to=…` | opis serii: `subtitle`, `from`, `to` (początek pierwszego i koniec ostatniego okresu), `count` (liczba raportów), `days`, `entries`, `partial`, `file` |
+| `GET /api/insights` | (od 5.8.0) spostrzeżenia, rozdział 17: `week` (co się zmieniło), `rhythm` (noce: zaśnięcie/pobudka + średnie i odchylenia), `centile` (punkty wagi z z-score i centylem WHO), `milkKg` (ml/kg na dobę, 28 dni); pamięć odpowiedzi do godziny, odświeżana przy każdej zmianie danych i zmianie dnia |
 | `GET /api/report-mail` | (od 5.7.0) stan wysyłki e-mailem: `enabled`, `configured`, `recipients` (adresy z ukrytą częścią), `driver` (`mail`/`smtp`), `plans` (rodzaj, kiedy, `next`, `last`), `log` (5 ostatnich zdarzeń). Adresów nie da się tu zmienić |
 | `POST /api/report-mail-test` | (od 5.7.0) próbny raport z poprzedniego tygodnia na adresy z pliku, najwyżej raz na 10 min; `400` z opisem przy błędzie |
 | `GET /api/report-info?range=…&date=…` | krótki opis tego samego okresu dla zakładki Raporty: `subtitle` (np. „14–20 września 2026”), `from`, `to`, `days`, `entries`, `partial` (okres w toku), `file` (nazwa pliku PDF) |
@@ -580,4 +582,44 @@ Strona nie ma logowania (rozdział 13). Gdyby adresy dało się zmienić na stro
   godzina = 10
   ```
 - Cron co godzinę (16.2 pkt 5) jest tu szczególnie zalecany: w niedzielę o 10:00 może nikt nie otworzyć strony, a urządzenie wywoła wysyłkę tylko wtedy, gdy serwer umie oddać odpowiedź przed tworzeniem PDF.
+
+---
+
+## 17. Spostrzeżenia: zmiany tygodnia, zasypianie i pobudka, centyl wagi, ml/kg (5.8.0)
+
+Cztery nowe karty liczone na serwerze (`engine/Insights.php`, `GET /api/insights`) z tych samych danych i reguł co raporty PDF (sesje snu 1 min–14 h, noc 21–7, posiłek = karmienie albo butelka, w odstępie do 10 min jeden).
+
+### 17.1 Co się zmieniło (Statystyki → Podsumowanie, na górze; także w niedzielnym mailu)
+- Porównuje **ostatnie 7 pełnych dni** (do wczoraj; dzisiejszy, niepełny dzień nie jest liczony) z **7 dniami wcześniej**. Wartości to średnie na dzień z wpisami (dzień bez żadnego wpisu to brak zapisu, nie zero).
+- Pozycje: sen łącznie, nocą (21–7), w dzień, najdłuższy sen w tygodniu, średnia pora zaśnięcia na noc i pobudki (17.2), drzemki, karmienia, średnia przerwa między posiłkami, posiłki nocą, mleko z butelki (ml i ml/kg — 17.4), minuty piersi, mokre i brudne pieluchy.
+- Przy każdej: wartość teraz, zmiana (`+1 h 22 min`, `−0,8`, `40 min później`) i wartość sprzed tygodnia. **Na górze są wyraźne zmiany**: o co najmniej 15% (pora zaśnięcia i pobudki: o co najmniej 30 min) — wyróżnione obwódką; reszta po „Pokaż wszystkie”.
+- Zmiany są opisane bez ocen „lepiej/gorzej” (np. więcej snu w dzień nie musi być dobre ani złe).
+- Gdy poprzedni tydzień ma mniej niż 4 dni z wpisami, pod listą jest ostrzeżenie.
+- **Mail niedzielny (pakiet, 16.7):** sekcja „Co się zmieniło” z tymi samymi pozycjami i linia „Centyl wagi”.
+
+### 17.2 Zasypianie i pobudka (Statystyki → Rytm, pod „Rytm — 3 dni”)
+- Dla każdego wieczoru z ostatnich 4 tygodni:
+  - **zaśnięcie na noc** = początek pierwszego snu między 18:00 a 3:00, po którym w ciągu 6 h dziecko śpi łącznie co najmniej 3 h (wieczorna drzemka się nie liczy);
+  - **pobudka** = koniec ostatniego snu zaczętego od zaśnięcia do 8:00 i kończącego się między 4:00 a 12:00.
+- Wykres: każda noc jako pionowy pasek od zaśnięcia (fioletowa kropka) do pobudki (żółta kropka), oś od wieczora (góra) do rana (dół); kreski = średnia z ostatnich 7 nocy.
+- Kafelki: średnia pora zaśnięcia i pobudki z 7 nocy, **odchylenie** (±min) z oceną: do 30 min „stała pora”, 30–60 „dość stała”, ponad 60 „zmienna”; zmiana wobec 7 nocy wcześniej; średnia długość nocy (od zaśnięcia do pobudki).
+- Noc bez pary „Zasnął”/„Obudził się” albo z zapomnianym „Obudził się” nie jest liczona.
+
+### 17.3 Centyl wagi (Waga, pod wykresem wagi)
+- Dokładny centyl każdego ważenia i wagi urodzeniowej według **siatek WHO 2006 dla chłopców** (metoda LMS: z = ((waga/M)^L − 1)/(L·S), centyl = rozkład normalny od z). Parametry L, M, S dla miesięcy 0–24 są w `Insights::WFA_BOYS`, między miesiącami interpolowane po wieku w dniach (miesiąc = 30,4375 dnia). Sprawdzone z tabelą WHO: centyle 3 i 97 dla 0, 3, 6, 12 i 24 miesięcy zgadzają się co do 0,1 kg.
+- Wykres: linie centyli 3, 15, 50, 85, 97 (pas 15–85 podświetlony), punkty ważeń połączone linią, urodzenie jako pusta kropka; po dotknięciu punktu — waga, centyl i z.
+- Kafelki: centyl teraz (z wagą i datą), przy urodzeniu, zmiana od ważenia sprzed ok. 3–4 tygodni.
+- Opis pod wykresem: liczy się kierunek; wyraźne zejście w dół (np. przecięcie dwóch linii) albo długi spadek to powód, by zapytać pediatrę; pojedyncze ważenie na innej wadze może przesunąć punkt o kilka centyli.
+- Ta wersja ma tylko tabelę dla chłopców i kończy się na 24 miesiącach (później pokazuje wartość dla 24 mies. z dopiskiem).
+
+### 17.4 Mleko na kg wagi (Statystyki → Wykresy, na dole)
+- Dla każdego z 28 ostatnich pełnych dni: **ml z butelki** (wszystkie rodzaje mleka) **/ waga w kg**. Waga dnia jest interpolowana liniowo między ważeniami (od wagi urodzeniowej; po ostatnim ważeniu — ostatnia waga).
+- **Pierś nie jest wliczona** (ilości nie da się zmierzyć) — dni z karmieniem piersią mają pomarańczową kropkę pod słupkiem; w takie dni liczba jest niższa niż faktycznie zjedzone mleko.
+- Linia orientacyjna dla karmienia **wyłącznie mlekiem modyfikowanym**: ok. 150 ml/kg/dobę od 5. dnia do 3. miesiąca, 120 w 3.–6., 100 w 6.–12. (`Insights::MILK_REF`). To orientacja, nie norma — o tym, czy dziecko je dość, mówią przede wszystkim przyrost wagi i mokre pieluchy.
+- Kafelki: średnia z 7 dni (ml/kg i ml na dzień), wartość orientacyjna dla wieku, waga użyta do obliczeń i liczba dni z piersią.
+
+### 17.5 Pliki i wgranie
+- Nowy: `engine/Insights.php` → `panel-engine/`.
+- Zmienione: `engine/api.php` (trasa `/api/insights`), `engine/Report.php` (zakres dat w `Report::build`), `engine/Domain.php` (`birthDate()` publiczne), `engine/ReportMailer.php` (sekcja w mailu) → `panel-engine/`; `ui/index.html` i `ui/app.js` (`app.js?v=5.8.0`) → `public_html/`.
+- Sprawdzenie po wgraniu: `https://phpmapy1.webd.pro/api/insights` zwraca JSON zaczynający się od `{"week":`.
 

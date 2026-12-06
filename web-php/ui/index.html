@@ -370,6 +370,33 @@ h1,h2,h3{margin:0;font-family:var(--fd);font-weight:700;letter-spacing:-.02em;li
 @media(max-width:400px){.wg-stat .wg-k,.wg-stat .wg-s{font-size:clamp(.6rem,2.6vw,.66rem)}}
 .wg-stat.wg-ok .wg-v{color:var(--acc-ink)} .wg-stat.wg-low .wg-v{color:var(--feed)} .wg-stat.wg-high .wg-v{color:var(--milk)} .wg-stat.wg-neg .wg-v{color:var(--danger)}
 .wg-foot{margin:12px 2px 0;text-align:left}
+/* ---------------- Spostrzeżenia (5.8.0) ---------------- */
+.wk-card{padding:6px 16px 12px}
+.wk-row{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:10px 0;border-top:1px dotted var(--brd)}
+.wk-row:first-child{border-top:0}
+.wk-l{font-size:.8rem;color:var(--ink-2);font-weight:700}
+.wk-v{font-family:var(--fd);font-weight:800;font-size:.98rem;text-align:right;white-space:nowrap}
+.wk-d{grid-column:1 / -1;font-size:.72rem;color:var(--muted);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.wk-chip{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;background:var(--card-2);border:1px solid var(--brd);font-weight:800;color:var(--ink-2)}
+.wk-chip.big{border-color:color-mix(in srgb,var(--ink-2) 45%,var(--brd));color:var(--ink)}
+.wk-chip.same{color:var(--faint)}
+.wk-more{display:block;margin:6px auto 2px;background:none;border:0;color:var(--acc-ink);font:inherit;font-size:.78rem;font-weight:800;cursor:pointer}
+.weight-svg .bw-bar{fill:var(--sleep);opacity:.28}
+.weight-svg .bw-bed{fill:var(--sleep)} .weight-svg .bw-wake{fill:var(--sun)}
+.weight-svg .bw-avg-bed{stroke:var(--sleep);stroke-width:1.5;stroke-dasharray:5 4}
+.weight-svg .bw-avg-wake{stroke:var(--sun);stroke-width:1.5;stroke-dasharray:5 4}
+.weight-svg .ct-band{fill:var(--acc);opacity:.1}
+.weight-svg .ct-line{stroke:var(--brd);stroke-width:1.1}
+.weight-svg .ct-mid{stroke:var(--acc);stroke-width:1.3;stroke-dasharray:4 3;opacity:.8}
+.weight-svg .ct-path{fill:none;stroke:var(--acc-ink);stroke-width:2.2;stroke-linejoin:round}
+.weight-svg .ct-dot{fill:var(--acc-ink);stroke:var(--card);stroke-width:1.5}
+.weight-svg .ct-birth{fill:var(--card);stroke:var(--acc-ink);stroke-width:2}
+.weight-svg .ct-lbl{fill:var(--muted);font-size:9.5px;font-weight:800}
+.weight-svg .mk-bar{fill:var(--milk)}
+.weight-svg .mk-ref{stroke:var(--acc);stroke-width:1.6;stroke-dasharray:6 4}
+.weight-svg .mk-breast{fill:var(--feed)}
+.bw-legend,.mk-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.72rem;color:var(--muted);margin:6px 2px 12px}
+.bw-legend i,.mk-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
 @media(max-width:380px){.wg-stats{grid-template-columns:1fr}}
 /* okno wspomnień */
 .mem-dates{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;margin:0 -2px 10px;scrollbar-width:none;align-items:center}
@@ -1027,6 +1054,9 @@ svg .f{fill:currentColor;fill-opacity:.2}
 
     <!-- WIDOK: PODSUMOWANIE -->
     <section class="statview" id="stat-summary">
+      <!-- 5.8.0: co się zmieniło (ostatnie 7 pełnych dni vs 7 wcześniejszych) -->
+      <div class="sec"><h2>Co się zmieniło</h2><span class="muted-note" id="wkRange"></span></div>
+      <section class="card wk-card" id="weekChanges"><p class="empty">Liczę…</p></section>
       <div class="sec"><h2>Podsumowanie</h2></div>
       <div id="summaryList"></div>
       <div class="util reveal" style="margin-top:24px">
@@ -1053,6 +1083,9 @@ svg .f{fill:currentColor;fill-opacity:.2}
       <div id="gapChart"></div>
       <div class="sec" style="margin:22px 2px 6px"><h2>Sen nocny</h2><span class="muted-note">między karmieniami, ostatnie 14 nocy</span></div>
       <section class="card"><div id="nightSleepChart"></div><div id="nightSleepNote"></div></section>
+      <!-- 5.8.0: mleko z butelki na kg wagi na dobę -->
+      <div class="sec" style="margin:22px 2px 6px"><h2>Mleko na kg wagi</h2><span class="muted-note">z butelki, ml/kg na dobę, 4 tygodnie</span></div>
+      <section class="card"><div id="milkKgChart"></div><div id="milkKgNote"></div></section>
     </section>
 
     <!-- WIDOK: RYTM 3 DNI -->
@@ -1060,6 +1093,9 @@ svg .f{fill:currentColor;fill-opacity:.2}
       <div class="sec"><h2>Rytm — 3 dni</h2></div>
       <div id="rhythmCompare"></div>
       <div id="rhythm3"></div>
+      <!-- 5.8.0: stałość pory zasypiania i pobudki -->
+      <div class="sec" style="margin:22px 2px 6px"><h2>Zasypianie i pobudka</h2><span class="muted-note">ostatnie 4 tygodnie</span></div>
+      <section class="card"><div id="bedWakeChart"></div><div id="bedWakeNote"></div></section>
     </section>
 
     <!-- WIDOK: HISTORIA -->
@@ -1142,6 +1178,9 @@ svg .f{fill:currentColor;fill-opacity:.2}
     </section>
     <div class="chart-legend" style="margin-top:14px"><span><span class="dt" style="background:var(--acc)"></span>Zmierzona</span><span><span class="dt" style="background:var(--milk)"></span>Mediana WHO</span><span><span class="dt" style="background:#bcd9c2"></span>Zakres WHO</span><span><span class="dt" style="background:var(--feed)"></span>Przyrost</span></div>
     <div id="weightChart"></div><p class="chart-note" id="weightNote"></p>
+    <!-- 5.8.0: dokładny centyl wagi wg WHO -->
+    <div class="sec" style="margin-top:22px"><h2>Centyl wagi</h2><span class="muted-note">siatki WHO, chłopcy</span></div>
+    <section class="card"><div id="centileChart"></div><div id="centileNote"></div></section>
     <div class="sec" style="margin-top:22px"><h2>Przyrost wagi</h2><span class="muted-note">trend tygodniowy, g na dzień</span></div>
     <section class="card"><div id="weightGainChart"></div><div id="weightGainNote"></div></section>
   </main>
@@ -1265,6 +1304,6 @@ svg .f{fill:currentColor;fill-opacity:.2}
   });
 })();
 </script>
-<script src="app.js?v=5.7.1"></script>
+<script src="app.js?v=5.8.0"></script>
 </body>
 </html>

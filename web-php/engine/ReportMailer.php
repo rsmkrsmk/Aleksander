@@ -287,7 +287,19 @@ CFG;
             $sum = Report::build($entries, 'week', $date, $now);
             $from7 = new DateTimeImmutable($weekFrom . ' 12:00'); $to7 = new DateTimeImmutable($date . ' 12:00');
             $subject = $prefix . $sum['brand'] . ' · Raporty z tygodnia · ' . Report::fmtRange($from7, $to7);
-            [$html, $text] = self::body($sum, 'Raporty z tygodnia', Report::fmtRange($from7, $to7), $list);
+            // 5.8.0: „Co się zmieniło” (ostatnie 7 pełnych dni vs 7 wcześniejszych) i centyl wagi
+            $changes = []; $centile = null;
+            try {
+                require_once __DIR__ . '/Insights.php';
+                $ins = Insights::all($entries, $now);
+                $changes = ['title' => 'Co się zmieniło: ' . Report::fmtDatePl($ins['week']['cur']['from']) . '–' . Report::fmtDatePl($ins['week']['cur']['to'])
+                    . ' wobec ' . Report::fmtDatePl($ins['week']['prev']['from']) . '–' . Report::fmtDatePl($ins['week']['prev']['to']), 'lines' => Insights::weekLines($ins['week'])];
+                $cl = $ins['centile']['last'];
+                if ($cl) $centile = self::pctText($cl['pct']) . ' centyl WHO (' . Report::fmtG($cl['g']) . ', ' . Report::fmtDatePl($cl['date']) . ')';
+            } catch (Throwable $e) {
+                error_log('Raport e-mail (spostrzeżenia): ' . $e->getMessage());
+            }
+            [$html, $text] = self::body($sum, 'Raporty z tygodnia', Report::fmtRange($from7, $to7), $list, $changes, $centile);
             $err = self::send($c, $c['emails'], $subject, $html, $text, $files);
             $note = $total > 20 * 1024 * 1024 ? ' — uwaga: załączniki ponad 20 MB, część skrzynek może odrzucić list' : '';
             return $err === null
@@ -304,7 +316,9 @@ CFG;
     }
 
     /** Treść listu: krótkie podsumowanie (HTML w stylu strony + zwykły tekst). PDF w załączniku. */
-    private static function body(array $d, ?string $title = null, ?string $subtitle = null, array $files = []): array
+    public static function pctText(float $p): string { return $p < 1 ? 'poniżej 1.' : ($p > 99 ? 'powyżej 99.' : (int)round($p) . '.'); }
+
+    private static function body(array $d, ?string $title = null, ?string $subtitle = null, array $files = [], array $changes = [], ?string $centile = null): array
     {
         $t = $d['totals']; $multi = $d['range'] !== 'day';
         $sleep = $multi ? Report::fmtH((int)round($t['avg']['sleep'])) . ' h średnio na dzień' : Report::fmtMin($t['sleepDay'] + $t['sleepNight']);
@@ -317,11 +331,22 @@ CFG;
             ['Średnia przerwa', $t['gapAvg'] !== null ? Report::fmtMin($t['gapAvg']) : '—'],
             ['Waga', $lastW ? Report::fmtG($lastW['g']) . ' (' . Report::fmtDatePl($lastW['date']) . ')' : 'brak ważenia w okresie'],
         ];
+        if ($centile !== null) $rows[] = ['Centyl wagi', $centile];
         $e = static fn(string $s) => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
         $fl = '';
         foreach ($files as $i => [$label, $info, $name]) {
             $fl .= '<div style="padding:9px 12px;margin:6px 0;background:#f3e8d0;border-radius:12px"><div style="font-weight:700;font-size:14px;color:#33281c">' . ($i + 1) . '. ' . $e($label) . '</div>'
                 . '<div style="font-size:12px;color:#8a7658;margin-top:2px">' . $e($info) . '</div><div style="font-size:11px;color:#b0a083;margin-top:2px">' . $e($name) . '</div></div>';
+        }
+        $ch = '';
+        if (!empty($changes['lines'])) {
+            $ch = '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:16px;margin:18px 0 2px">Co się zmieniło</div>'
+                . '<div style="font-size:12px;color:#8a7658;margin:0 0 6px">' . $e(preg_replace('/^Co się zmieniło: /u', 'ostatnie 7 dni ', $changes['title'])) . ', średnio na dzień</div><table style="border-collapse:collapse;font-size:13px;width:100%">';
+            foreach ($changes['lines'] as [$k, $v, $dl]) {
+                $col = ($dl === 'bez zmian' || str_starts_with($dl, 'brak')) ? '#b0a083' : '#4a3b29';   // bez ocen „lepiej/gorzej” — sama zmiana
+                $ch .= '<tr><td style="padding:4px 10px 4px 0;color:#8a7658;font-family:Georgia,serif;font-style:italic">' . $e($k) . '</td><td style="padding:4px 10px 4px 0;color:#33281c;font-weight:700;white-space:nowrap">' . $e($v) . '</td><td style="padding:4px 0;color:' . $col . ';font-size:12px;white-space:nowrap">' . $e($dl) . '</td></tr>';
+            }
+            $ch .= '</table>';
         }
         $tr = '';
         foreach ($rows as [$k, $v]) $tr .= '<tr><td style="padding:6px 14px 6px 0;color:#8a7658;font-family:Georgia,serif;font-style:italic">' . $e($k) . '</td><td style="padding:6px 0;color:#33281c;font-weight:700">' . $e($v) . '</td></tr>';
@@ -331,13 +356,17 @@ CFG;
             . '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:26px;margin-top:6px">' . $e($title ?? $d['title']) . '</div>'
             . '<div style="font-size:15px;font-weight:700;margin-top:4px">' . $e($subtitle ?? $d['subtitle']) . '</div></div>'
             . '<div style="padding:18px 24px">' . ($files ? '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:16px;margin:0 0 6px">Ten tydzień w skrócie</div>' : '')
-            . '<table style="border-collapse:collapse;font-size:14px">' . $tr . '</table>'
+            . '<table style="border-collapse:collapse;font-size:14px">' . $tr . '</table>' . $ch
             . ($files ? '<div style="font-family:Georgia,serif;font-style:italic;font-weight:700;font-size:16px;margin:18px 0 6px">W załącznikach</div>' . $fl : '<p style="font-size:13px;color:#8a7658;margin:16px 0 0">Pełny raport ze wszystkimi wpisami jest w załączniku PDF.</p>')
             . '</div></div>'
             . '<p style="max-width:560px;margin:12px auto 0;font-size:11px;color:#b0a083;text-align:center">Wysłano automatycznie ' . $e($d['generated']) . '. Wyłączenie: plik raporty-mail.cfg na hostingu (wlaczone = 0).</p>'
             . '</body></html>';
         $text = $d['brand'] . ' · ' . $d['child'] . "\n" . ($title ?? $d['title']) . ': ' . ($subtitle ?? $d['subtitle']) . "\n\n";
         foreach ($rows as [$k, $v]) $text .= $k . ': ' . $v . "\n";
+        if (!empty($changes['lines'])) {
+            $text .= "\n" . $changes['title'] . " (średnio na dzień):\n";
+            foreach ($changes['lines'] as [$k, $v, $dl]) $text .= '- ' . $k . ': ' . $v . ($dl !== '' ? ' (' . $dl . ')' : '') . "\n";
+        }
         if ($files) {
             $text .= "\nW załącznikach:\n";
             foreach ($files as $i => [$label, $info, $name]) $text .= ($i + 1) . '. ' . $label . ' — ' . $info . ' (' . $name . ")\n";

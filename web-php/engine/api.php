@@ -221,6 +221,16 @@ function handle_api(string $route, string $method, Repository $repo): void
         exit;
     }
 
+    // 5.8.0: spostrzeżenia — co się zmieniło w tygodniu, pora zasypiania/pobudki, centyl wagi WHO, ml/kg
+    if ($route === 'insights' && $method === 'GET') {
+        require_once __DIR__ . '/Insights.php';
+        $key = statusCacheKey($repo, $now->format('Y-m-d'));
+        if (($c = cacheGet('insights', $key, 3600)) !== null) sendJson(200, $c);
+        $body = Insights::all($repo->allEntries(), $now);
+        cachePut('insights', $key, $body);
+        sendJson(200, $body);
+    }
+
     // 5.7.0: cykliczna wysyłka raportów PDF e-mailem — stan (adresy zamaskowane) i próbna wysyłka
     if ($route === 'report-mail' && $method === 'GET') {
         require_once __DIR__ . '/ReportMailer.php';

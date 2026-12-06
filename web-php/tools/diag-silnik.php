@@ -20,6 +20,8 @@ $need = [
     'Report.php' => ['seriesAnchors', 'Raporty dla zakresu dat (5.6.1+)'],
     'ReportPdf.php' => ['hero(', 'Wygląd „Leśna bajka” (5.6.2+)'],
     'cron-raporty.php' => ['ReportMailer::tick', 'Skrypt crona (5.7.0+)'],
+    'Insights.php' => ['WFA_BOYS', 'Spostrzeżenia: zmiany tygodnia, centyl, ml/kg (5.8.0+)'],
+    'Domain.php' => ['public static function birthDate', 'Domain zgodny z 5.8.0'],
 ];
 $bad = 0;
 foreach ($need as $f => [$needle, $what]) {

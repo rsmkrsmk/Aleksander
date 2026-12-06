@@ -219,9 +219,9 @@ function renderStatView(view){
   state.statView=view;
   STAT_VIEWS.forEach(v=>{const el=$('stat-'+v);if(el)el.classList.toggle('hidden',v!==view)});
   document.querySelectorAll('#statTabs .tab').forEach(t=>t.classList.toggle('active',t.dataset.stat===view));
-  if(view==='summary'){state.summaryExtra=0;renderSummary()}
-  else if(view==='charts'){if(state.data&&state.data.calendar)renderChart(state.data.calendar);renderGaps();renderNightSleep()}
-  else if(view==='rhythm'){renderAnalysis()}
+  if(view==='summary'){state.summaryExtra=0;renderSummary();renderWeekChanges()}
+  else if(view==='charts'){if(state.data&&state.data.calendar)renderChart(state.data.calendar);renderGaps();renderNightSleep();renderMilkKg()}
+  else if(view==='rhythm'){renderAnalysis();renderBedWake()}
   else if(view==='history'){renderHistory(state.histPeriod)}
   else if(view==='reports'){renderReports()}
 }
@@ -1559,9 +1559,156 @@ async function refreshWeightCharts(force){
   if(!force&&sig===state.weightSig)return;
   /* sygnature zapamietujemy dopiero PO udanym rysowaniu — blad nie blokuje kolejnej proby */
   state.weightSig=null;
-  try{await renderWeightChart(d);await renderGainChart(d);state.weightSig=sig}
+  try{await renderWeightChart(d);await renderGainChart(d);renderCentile(force);state.weightSig=sig}
   catch(e){console.error('wykres wagi',e)}
 }
+/* ============================================================================
+   SPOSTRZEŻENIA (5.8.0) — /api/insights: co się zmieniło w tygodniu, zasypianie
+   i pobudka, centyl wagi WHO, mleko z butelki na kg wagi
+   ============================================================================ */
+let _ins=null;
+async function loadInsights(force){
+  if(!force&&_ins&&Date.now()-_ins.t<60000)return _ins.d;
+  const d=await request('/api/insights');_ins={t:Date.now(),d};return d;
+}
+const insDm=s=>s?`${s.slice(8,10)}.${s.slice(5,7)}`:'';
+const clockBed=m=>{const t=((720+m)%1440+1440)%1440;return `${Math.floor(t/60)}:${pad(t%60)}`};
+const clockMid=m=>{const t=((m%1440)+1440)%1440;return `${Math.floor(t/60)}:${pad(t%60)}`};
+const pctLabel=p=>p<1?'poniżej 1.':p>99?'powyżej 99.':Math.round(p)+'.';
+function insFmt(v,kind,dec){
+  if(v==null)return '—';
+  switch(kind){case 'min':return fmtHM(Math.round(v));case 'ml':return Math.round(v)+' ml';case 'mlkg':return Math.round(v)+' ml/kg';
+    case 'clockBed':return clockBed(Math.round(v));case 'clockWake':return clockMid(Math.round(v));default:return v.toFixed(dec).replace('.',',')}
+}
+function insDelta(r){
+  if(r.cur==null)return{t:'brak danych w tym tygodniu',cls:'same'};
+  if(r.prev==null)return{t:'brak danych z poprzedniego tygodnia',cls:'same'};
+  const d=r.cur-r.prev,a=Math.abs(d),clock=r.kind==='clockBed'||r.kind==='clockWake';let t,same;
+  if(r.kind==='min'||clock){same=Math.round(a)<1;t=clock?fmtHM(Math.round(a))+(d>0?' później':' wcześniej'):(d>0?'+':'−')+fmtHM(Math.round(a))}
+  else if(r.kind==='ml'||r.kind==='mlkg'){same=Math.round(a)<1;t=(d>0?'+':'−')+Math.round(a)+(r.kind==='ml'?' ml':' ml/kg')}
+  else{same=Number(a.toFixed(r.dec))===0;t=(d>0?'+':'−')+a.toFixed(r.dec).replace('.',',')}
+  if(same)return{t:'bez zmian',cls:'same'};
+  const big=clock?a>=30:(r.prev?a/Math.abs(r.prev):1)>=0.15;
+  return{t,cls:big?'big':''};
+}
+/* 4. Co się zmieniło: ostatnie 7 pełnych dni wobec 7 wcześniejszych (średnio na dzień z wpisami) */
+async function renderWeekChanges(){
+  const host=$('weekChanges');if(!host)return;
+  let d;try{d=await loadInsights()}catch(e){host.replaceChildren(bcalElem('p','empty',e.message));return}
+  const w=d.week;setText('wkRange',`7 dni do ${insDm(w.cur.to)} wobec 7 dni do ${insDm(w.prev.to)}`);
+  host.replaceChildren();
+  if(!w.rows.length||!w.cur.active){host.append(bcalElem('p','empty','Za mało wpisów z ostatnich dwóch tygodni.'));return}
+  // najpierw wyraźne zmiany (≥15%, pora snu ≥30 min), potem reszta — w stałej kolejności
+  const rows=w.rows.map((r,i)=>({r,i,dl:insDelta(r)})).sort((a,b)=>(b.dl.cls==='big')-(a.dl.cls==='big')||a.i-b.i);
+  const n=state.wkAll?rows.length:Math.max(5,rows.filter(x=>x.dl.cls==='big').length);
+  rows.slice(0,n).forEach(({r,dl})=>{
+    const el=bcalElem('div','wk-row');el.append(bcalElem('div','wk-l',r.label),bcalElem('div','wk-v',insFmt(r.cur,r.kind,r.dec)));
+    const dd=bcalElem('div','wk-d');dd.append(bcalElem('span','wk-chip '+dl.cls,dl.t));
+    if(r.prev!=null&&r.cur!=null&&dl.cls!=='same')dd.append(document.createTextNode('tydzień wcześniej: '+insFmt(r.prev,r.kind,r.dec)));
+    el.append(dd);host.append(el);
+  });
+  if(rows.length>n||state.wkAll){const b=bcalElem('button','wk-more',state.wkAll?'Pokaż mniej':`Pokaż wszystkie (${rows.length})`);b.type='button';b.addEventListener('click',()=>{state.wkAll=!state.wkAll;renderWeekChanges()});host.append(b)}
+  host.append(bcalElem('p','chart-note wg-foot','Średnio na dzień z wpisami; dzisiejszy, niepełny dzień nie jest liczony. Na górze zmiany o co najmniej 15% (pora zasypiania i pobudki: o 30 min).'+(w.prev.active<4?` Uwaga: w poprzednim tygodniu tylko ${w.prev.active} dni z wpisami.`:'')));
+}
+function insTile(k,v,sub,cls){const d=bcalElem('div','wg-stat'+(cls?' wg-'+cls:''));d.append(bcalElem('div','wg-k',k),bcalElem('div','wg-v',v),bcalElem('div','wg-s',sub));return d}
+const sdWord=sd=>sd==null?'za mało nocy':sd<=30?'stała pora':sd<=60?'dość stała':'zmienna';
+/* 6. Stałość pory zasypiania na noc i porannej pobudki (28 nocy) */
+async function renderBedWake(){
+  const host=$('bedWakeChart'),note=$('bedWakeNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
+  let d;try{d=await loadInsights()}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const R=d.rhythm,days=[];for(let k=28;k>=1;k--)days.push(isoDaysAgo(k));
+  const map=Object.fromEntries(R.nights.map(n=>[n.night,n])),ns=days.map(x=>map[x]).filter(Boolean);
+  if(ns.length<2){host.append(bcalElem('p','empty','Za mało nocy z zapisanym snem — potrzebne „Zasnął” wieczorem i „Obudził się” rano.'));return}
+  const vals=ns.flatMap(n=>[n.bedMin,n.wakeMin!=null?n.wakeMin+720:null]).filter(v=>v!=null);
+  const y0=Math.max(360,Math.floor((Math.min(...vals)-30)/60)*60),y1=Math.min(1440,Math.ceil((Math.max(...vals)+30)/60)*60);
+  const W=440,H=290,padL=40,padR=8,padT=12,padB=30,pw=W-padL-padR,ph=H-padT-padB,slot=pw/days.length,bw=Math.max(3,Math.min(9,slot*.46));
+  const Y=m=>padT+(Math.min(y1,Math.max(y0,m))-y0)/(y1-y0)*ph;
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg wg-svg',role:'img','aria-label':'Pora zasypiania na noc i porannej pobudki, ostatnie 4 tygodnie'});
+  const step=(y1-y0)>600?120:60;
+  for(let m=y0;m<=y1;m+=step){const yy=Y(m);svg.append(svgEl('line',{class:'grid',x1:padL,y1:yy,x2:W-padR,y2:yy}));const t=svgEl('text',{class:'axis-txt',x:padL-5,y:yy+3,'text-anchor':'end'});t.textContent=clockBed(m);svg.append(t)}
+  const l7=R.last7;
+  if(l7.bed){const yy=Y(l7.bed.avg);svg.append(svgEl('line',{class:'bw-avg-bed',x1:padL+slot*21,x2:W-padR,y1:yy,y2:yy}))}
+  if(l7.wake){const yy=Y(l7.wake.avg+720);svg.append(svgEl('line',{class:'bw-avg-wake',x1:padL+slot*21,x2:W-padR,y1:yy,y2:yy}))}
+  days.forEach((day,i)=>{
+    const n=map[day],cx=padL+slot*(i+.5);
+    if(i%7===0||i===days.length-1){const t=svgEl('text',{class:'axis-txt',x:cx,y:H-14,'text-anchor':'middle'});t.textContent=insDm(day);svg.append(t)}
+    if(!n)return;
+    const yb=Y(n.bedMin);
+    if(n.wakeMin!=null){const yw=Y(n.wakeMin+720);const bar=svgEl('rect',{class:'bw-bar',x:cx-bw/2,y:yb,width:bw,height:Math.max(2,yw-yb),rx:bw/2});svg.append(bar);
+      const c2=svgEl('circle',{class:'bw-wake',cx,cy:yw,r:3.6});const t2=svgEl('title',{});t2.textContent=`pobudka ${n.wake} (${insDm(day)}→)`;c2.append(t2);svg.append(c2)}
+    const c1=svgEl('circle',{class:'bw-bed',cx,cy:yb,r:3.6});const t1=svgEl('title',{});t1.textContent=`noc z ${insDm(day)}: zasnął ${n.bed}`+(n.wake?`, pobudka ${n.wake}, ${fmtHM(n.nightMin)} nocy`:'');c1.append(t1);svg.append(c1);
+  });
+  const cap=svgEl('text',{class:'axis-txt',x:padL,y:H-2});cap.textContent='noc zaczęta wieczorem w dniu';svg.append(cap);
+  host.append(svg);
+  const lg=bcalElem('div','bw-legend');const it=(c,t)=>{const s=bcalElem('span','');const i=bcalElem('i','');i.style.background=c;s.append(i,document.createTextNode(t));return s};
+  lg.append(it('var(--sleep)','zaśnięcie na noc'),it('var(--sun)','pobudka rano'),it('color-mix(in srgb,var(--sleep) 30%,transparent)','noc'));host.append(lg);
+  const p7=R.prev7,diff=(a,b)=>a&&b?Math.round(a.avg-b.avg):null,db=diff(l7.bed,p7.bed),dw=diff(l7.wake,p7.wake);
+  const chg=(x)=>x==null?'':Math.abs(x)<5?' · jak tydzień wcześniej':` · ${fmtHM(Math.abs(x))} ${x>0?'później':'wcześniej'} niż tydzień wcześniej`;
+  const grid=bcalElem('div','wg-stats');
+  grid.append(
+    insTile('Zasypianie · 7 dni',l7.bed?clockBed(l7.bed.avg):'—',l7.bed?(l7.bed.sd!=null?`±${l7.bed.sd} min · ${sdWord(l7.bed.sd)}`:'1 noc')+chg(db):'brak nocy'),
+    insTile('Pobudka · 7 dni',l7.wake?clockMid(l7.wake.avg):'—',l7.wake?(l7.wake.sd!=null?`±${l7.wake.sd} min · ${sdWord(l7.wake.sd)}`:'1 noc')+chg(dw):'brak nocy'),
+    insTile('Noc · 7 dni',l7.night?fmtHM(l7.night.avg):'—','od zaśnięcia do pobudki'));
+  if(note)note.append(grid,bcalElem('p','chart-note wg-foot','Zaśnięcie na noc: pierwszy sen między 18:00 a 3:00, po którym w ciągu 6 h dziecko śpi łącznie co najmniej 3 h (wieczorna drzemka się nie liczy). Pobudka: koniec ostatniego snu zaczętego przed 8:00. „±” to typowe odchylenie od średniej: do 30 min — stała pora, 30–60 — dość stała, ponad 60 — zmienna. Kreski: średnia z ostatnich 7 nocy.'));
+}
+/* 7. Dokładny centyl wagi wg siatek WHO (chłopcy, metoda LMS) */
+async function renderCentile(force){
+  const host=$('centileChart'),note=$('centileNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
+  let d;try{d=await loadInsights(force)}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const c=d.centile,pts=c.points;
+  if(pts.length<2){host.append(bcalElem('p','empty','Dodaj pomiar wagi — pojawi się jego centyl na tle siatek WHO.'));return}
+  const last=pts[pts.length-1],maxDay=Math.max(35,last.day+10);
+  const W=440,H=260,padL=12,padR=30,padT=12,padB=30,pw=W-padL-padR,ph=H-padT-padB;
+  const X=day=>padL+day/maxDay*pw,Y=z=>padT+(3-Math.max(-3,Math.min(3,z)))/6*ph;
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg wg-svg',role:'img','aria-label':'Centyl wagi według siatek WHO'});
+  const zl=Object.fromEntries(c.lines.map(l=>[l.pct,l.z]));
+  svg.append(svgEl('rect',{class:'ct-band',x:padL,y:Y(zl[85]),width:pw,height:Y(zl[15])-Y(zl[85])}));
+  c.lines.forEach(l=>{const yy=Y(l.z);svg.append(svgEl('line',{class:l.pct===50?'ct-mid':'ct-line',x1:padL,x2:padL+pw,y1:yy,y2:yy}));const t=svgEl('text',{class:'ct-lbl',x:padL+pw+4,y:yy+3});t.textContent=l.pct;svg.append(t)});
+  for(let m=1;m*30.4375<=maxDay;m++){const xx=X(m*30.4375);svg.append(svgEl('line',{class:'grid',x1:xx,x2:xx,y1:padT,y2:padT+ph}));const t=svgEl('text',{class:'axis-txt',x:xx,y:H-14,'text-anchor':'middle'});t.textContent=m+' mies.';svg.append(t)}
+  svg.append(svgEl('polyline',{class:'ct-path',points:pts.map(p=>`${X(p.day).toFixed(1)},${Y(p.z).toFixed(1)}`).join(' ')}));
+  pts.forEach(p=>{const dot=svgEl('circle',{class:p.birth?'ct-birth':'ct-dot',cx:X(p.day),cy:Y(p.z),r:p.birth?4.2:3.6});const t=svgEl('title',{});t.textContent=`${p.birth?'urodzenie':insDm(p.date)}: ${p.g} g — ${pctLabel(p.pct)} centyl (z ${String(p.z).replace('.',',')})`;dot.append(t);svg.append(dot)});
+  const cap=svgEl('text',{class:'axis-txt',x:padL,y:H-2});cap.textContent='wiek; linie: centyle 3, 15, 50, 85, 97';svg.append(cap);
+  host.append(svg);
+  const ref=c.ref4w,dp=ref?Math.round(last.pct-ref.pct):null,dd=ref?last.day-ref.day:null;
+  const grid=bcalElem('div','wg-stats');
+  grid.append(
+    insTile('Teraz',pctLabel(last.pct)+' centyl',`${last.g} g · ${insDm(last.date)}`),
+    insTile('Przy urodzeniu',pctLabel(c.birth.pct)+' centyl',`${c.birth.g} g`),
+    insTile(`Zmiana · ${dd!=null?dd+' dni':'4 tyg.'}`,dp==null?'—':(dp>0?'+':dp<0?'−':'±')+Math.abs(dp)+' '+repPlural(Math.abs(dp),'centyl','centyle','centyli'),ref?`od ${pctLabel(ref.pct)} (${insDm(ref.date)})`:'za mało ważeń'));
+  if(note)note.append(grid,bcalElem('p','chart-note wg-foot',`Centyl mówi, ile procent zdrowych chłopców w tym wieku waży mniej (siatki WHO 2006). Ważny jest kierunek: dzieci zwykle trzymają się swojego kanału między liniami. Wyraźne zejście w dół (np. przecięcie dwóch linii, z okolic 50. poniżej 15.) albo długi spadek to powód, by zapytać pediatrę. Pojedyncze ważenie na innej wadze lub w ubraniu może przesunąć punkt o kilka centyli.${c.beyond24m?' Po 2. roku życia tabela kończy się na 24 miesiącach.':''}`));
+}
+/* 10. Mleko z butelki na kg wagi na dobę (28 dni) */
+async function renderMilkKg(){
+  const host=$('milkKgChart'),note=$('milkKgNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
+  let d;try{d=await loadInsights()}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const m=d.milkKg,rows=m.days;
+  if(!rows.some(r=>r.mlKg!=null)){host.append(bcalElem('p','empty','Brak butelek z ostatnich 4 tygodni.'));return}
+  const top=Math.max(...rows.map(r=>Math.max(r.mlKg||0,r.ref||0)));const yMax=Math.ceil((top+15)/25)*25;
+  const W=440,H=250,padL=32,padR=8,padT=14,padB=30,pw=W-padL-padR,ph=H-padT-padB,slot=pw/rows.length,bw=Math.max(3,Math.min(12,slot*.6));
+  const Y=v=>padT+ph-v/yMax*ph;
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg wg-svg',role:'img','aria-label':'Mleko z butelki w ml na kg wagi na dobę'});
+  const st=yMax>150?50:25;
+  for(let v=0;v<=yMax;v+=st){const yy=Y(v);svg.append(svgEl('line',{class:v===0?'wg-zero':'grid',x1:padL,y1:yy,x2:W-padR,y2:yy}));const t=svgEl('text',{class:'axis-txt',x:padL-5,y:yy+3,'text-anchor':'end'});t.textContent=v;svg.append(t)}
+  let path='';
+  rows.forEach((r,i)=>{
+    const cx=padL+slot*(i+.5);
+    if(r.ref){const x0=padL+slot*i,x1=x0+slot,yy=Y(r.ref);path+=`${path?'L':'M'}${x0.toFixed(1)},${yy.toFixed(1)}L${x1.toFixed(1)},${yy.toFixed(1)}`}
+    if(r.mlKg!=null){const yy=Y(r.mlKg);const b=svgEl('rect',{class:'mk-bar',x:cx-bw/2,y:yy,width:bw,height:Y(0)-yy,rx:Math.min(5,bw/2.4)});const t=svgEl('title',{});t.textContent=`${insDm(r.date)}: ${r.ml} ml z butelki (${r.bottles}×) przy ok. ${String(r.kg).replace('.',',')} kg = ${r.mlKg} ml/kg`+(r.breastMin?`; pierś ${r.breastMin} min (nie wliczona)`:'');b.append(t);svg.append(b)}
+    if(r.breastMin>0)svg.append(svgEl('circle',{class:'mk-breast',cx,cy:Y(0)+6,r:2.4}));
+    if(i%7===0||i===rows.length-1){const t=svgEl('text',{class:'axis-txt',x:cx,y:H-10,'text-anchor':'middle'});t.textContent=insDm(r.date);svg.append(t)}
+  });
+  if(path)svg.append(svgEl('path',{class:'mk-ref',d:path,fill:'none'}));
+  host.append(svg);
+  const lg=bcalElem('div','mk-legend');const it=(c,t)=>{const s=bcalElem('span','');const i=bcalElem('i','');i.style.background=c;s.append(i,document.createTextNode(t));return s};
+  lg.append(it('var(--milk)','ml/kg z butelki'),it('var(--feed)','tego dnia była też pierś'),it('var(--acc)','orientacyjnie przy samej butelce'));host.append(lg);
+  const grid=bcalElem('div','wg-stats');
+  grid.append(
+    insTile('Średnio · 7 dni',m.avg7!=null?m.avg7+' ml/kg':'—',m.avgMl7!=null?`${m.avgMl7} ml na dzień`:''),
+    insTile('Orientacyjnie',m.ref?m.ref+' ml/kg':'—','przy karmieniu tylko butelką'),
+    insTile('Waga do obliczeń',m.kgNow?String(m.kgNow).replace('.',',')+' kg':'—',m.breastDays7?`pierś w ${m.breastDays7} z 7 dni`:'bez piersi w 7 dniach'));
+  if(note)note.append(grid,bcalElem('p','chart-note wg-foot','Liczone tylko z butelek (wszystkie rodzaje mleka). Ilości z piersi nie da się zmierzyć, więc w dni z piersią liczba jest niższa niż to, co dziecko naprawdę zjadło. Linia orientacyjna dotyczy karmienia wyłącznie mlekiem modyfikowanym: ok. 150 ml/kg do 3. miesiąca, 120 w 3.–6., 100 w 6.–12. Każde dziecko je inaczej — o tym, czy je dość, mówią przede wszystkim przyrost wagi i mokre pieluchy. Waga między ważeniami jest szacowana liniowo.'));
+}
+
 /* Przyrost wagi: SLUPEK NA KAZDY TYDZIEN zycia (bez dziur), liczony na serwerze
    (/api/weight-series -> weeks): trend z wazen w oknie +-7 dni, przy malej liczbie wazen okno
    jest poszerzane albo wartosc wynika z dwoch najblizszych wazen — taki tydzien to "szacunek". */
