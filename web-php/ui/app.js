@@ -50,6 +50,7 @@ function fmtDur(m){if(m==null||m<0)return'—';const h=Math.floor(m/60),mm=m%60;
 function isoHM(iso){return(iso&&iso.length>=16)?iso.slice(11,16):''}
 
 /* C4 (5.5.0): kazde zapytanie ma limit czasu 15 s — zawieszone polaczenie nie blokuje odswiezania */
+let _entriesCache={};   // wpisy dni: {RRRR-MM-DD: {t, es}} (5.9.0: entriesForDates)
 async function request(url,options){
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),(options&&options.timeout)||15000);
   let r;
@@ -59,6 +60,7 @@ async function request(url,options){
   let data={};
   try{data=await r.json()}catch(e){}
   if(!r.ok)throw new Error(data.message||'Błąd połączenia z serwerem');
+  if(options&&options.method&&options.method!=='GET')_entriesCache={};   // po zapisie dane dni są nieaktualne
   return data;
 }
 /* D2 (5.5.0): tekst z danych wstawiany do HTML zawsze kodowany */
@@ -390,14 +392,25 @@ function renderCalendarPreview(days){
   }
 }
 /* Cache wpisów per data (TTL 30s) — mini-bary i inne widoki nie odpytują przy każdym pollingu. */
-let _entriesCache={};
 function invalidateEntries(){_entriesCache={}}
-async function entriesFor(date){
-  const c=_entriesCache[date];
-  if(c&&(Date.now()-c.t)<30000)return c.es;
-  const d=await request(`/api/entries?date=${encodeURIComponent(date)}`);
-  const es=d.entries||[];_entriesCache[date]={t:Date.now(),es};return es;
+/* 5.9.0: wpisy wielu dni jednym zapytaniem (/api/entries?dates=a,b,c) i wspólna pamięć dla całej strony.
+   Pamięć czyści się po każdym zapisie (request z metodą innej niż GET) i po zmianie rewizji na hostingu. */
+let _entriesRev=null;
+async function entriesForDates(dates){
+  if(_entriesRev!==lastRev){_entriesCache={};_entriesRev=lastRev}
+  const now=Date.now(),miss=[...new Set(dates)].filter(d=>{const c=_entriesCache[d];return !c||now-c.t>=30000});
+  if(miss.length){
+    let got=null;
+    try{const r=await request('/api/entries?dates='+encodeURIComponent(miss.join(',')));if(r&&r.days)got=r.days}catch(e){}
+    if(!got){   // starszy silnik bez ?dates= — po jednym dniu jak dawniej
+      got={};const rs=await Promise.all(miss.map(d=>request(`/api/entries?date=${encodeURIComponent(d)}`).catch(()=>({entries:[]}))));
+      miss.forEach((d,i)=>{got[d]=rs[i].entries||[]});
+    }
+    miss.forEach(d=>{_entriesCache[d]={t:now,es:got[d]||[]}});
+  }
+  return dates.map(d=>(_entriesCache[d]?_entriesCache[d].es:[]).slice());
 }
+async function entriesFor(date){return (await entriesForDates([date]))[0]}
 /* Mini oś doby w kafelku dnia — asynchronicznie, nie blokuje renderu. */
 async function addMiniBar(card,date){
   let es=[];try{es=await entriesFor(date)}catch(e){return}
@@ -412,7 +425,7 @@ async function addMiniBar(card,date){
 /* ---------- Dayband ---------- */
 async function renderDayBand(){
   const band=$('dayband');if(!band)return;
-  let es=[];try{const d=await request(`/api/entries?date=${encodeURIComponent(isoDaysAgo(0))}`);es=d.entries||[]}catch(e){return}
+  let es=[];try{es=await entriesFor(isoDaysAgo(0))}catch(e){return}
   band.replaceChildren();
   const toMin=t=>{const p=(t||'').split(':');return p.length<2?null:(+p[0])*60+(+p[1])};
   const nowM=new Date().getHours()*60+new Date().getMinutes();
@@ -454,7 +467,7 @@ async function deleteEntryFlow(en,list,desc){
   let withMilk=false;
   if(en.type==='KARMIENIE'){
     let all=list;
-    if(!all&&en.date){try{all=(await request('/api/entries?date='+encodeURIComponent(en.date))).entries||[]}catch(e){all=[]}}
+    if(!all&&en.date){try{all=await entriesFor(en.date)}catch(e){all=[]}}
     const milks=(all||[]).filter(x=>x.time===en.time&&(x.type||'').startsWith('MLEKO')&&(!en.date||!x.date||x.date===en.date));
     if(milks.length)withMilk=confirm(`Usunąć też mleko z tej samej godziny?\n${milks.map(m=>`${m.label||m.type} ${m.ml} ml`).join(', ')}\n\nOK = usuń karmienie i mleko, Anuluj = tylko karmienie`);
   }
@@ -469,22 +482,6 @@ async function deleteEntryFlow(en,list,desc){
     if(/zmieniła się/.test(ex.message)){invalidateEntries();refresh()}
     return false;
   }
-}
-function buildEntry(en,onDeleted){
-  const [cls,icon]=entryIcon(en.type);
-  const row=document.createElement('div');row.className='entry';
-  const sub=(en.type==='KARMIENIE'&&((en.piersLeftMin||0)+(en.piersRightMin||0))>0)?`L${en.piersLeftMin||0} / P${en.piersRightMin||0} min`:'';
-  const amt=(en.type==='KARMIENIE'||Number(en.ml)===0)?'':`${en.ml} ml`;
-  row.innerHTML=
-    `<span class="e-ic ${cls}"><svg viewBox="0 0 24 24" fill="none">${icon}</svg></span>`+
-    `<div class="e-main"><div class="e-title">${esc(en.label||en.type)}${amt?` · ${esc(amt)}`:''}</div>${sub?`<div class="e-sub">${esc(sub)}</div>`:''}</div>`+
-    `<span class="e-time">${esc(en.time)}</span>`+
-    `<button class="e-del" title="Usuń wpis"><svg viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>`;
-  row.querySelector('.e-del').addEventListener('click',async e=>{
-    e.stopPropagation();
-    if(await deleteEntryFlow(en,null,`${en.label||en.type}, ${en.time}${amt?', '+amt:''}`)){await refresh();if(onDeleted)onDeleted()}
-  });
-  return row;
 }
 const DOW=['niedziela','poniedziałek','wtorek','środa','czwartek','piątek','sobota'];
 function toMin(t){const p=(t||'').split(':');return p.length<2?null:(+p[0])*60+(+p[1])}
@@ -566,7 +563,7 @@ async function openDay(date,label){
   const list=$('detailList');list.replaceChildren();
   const sk=document.createElement('div');sk.className='skeleton';sk.style.height='120px';list.append(sk);
   let entries=[];
-  try{const data=await request(`/api/entries?date=${encodeURIComponent(date)}`);entries=data.entries||[]}
+  try{entries=await entriesFor(date)}
   catch(e){setText('detailList',e.message);return}
   list.replaceChildren();
 
@@ -620,7 +617,7 @@ async function renderSummary(){
   const sk=document.createElement('div');sk.className='skeleton';sk.style.height='80px';root.append(sk);
   const cal=state.data&&state.data.calendar?state.data.calendar:[];
   const days=[cal[0],cal[1]].filter(Boolean);
-  let lists;try{lists=await Promise.all(days.map(d=>request(`/api/entries?date=${encodeURIComponent(d.date)}`).catch(()=>({entries:[]}))))}catch(e){root.replaceChildren();setText('summaryList',e.message);return}
+  let lists;try{lists=(await entriesForDates(days.map(d=>d.date))).map(es=>({entries:es}))}catch(e){root.replaceChildren();setText('summaryList',e.message);return}
   root.replaceChildren();
   const dayStatLine=es=>{let f=0,ml=0;es.forEach(e=>{if(e.type==='KARMIENIE')f++;else if((e.type||'').startsWith('MLEKO'))ml+=e.ml||0});return `${f} karmień · ${ml} ml`};
   days.forEach((d,i)=>{
@@ -692,7 +689,7 @@ async function renderAnalysis(){
   const cmp=$('rhythmCompare');if(cmp)cmp.replaceChildren();
   const cal=(state.data&&state.data.calendar)||[];const days=cal.slice(0,3);
   if(!days.length){if(rh){const p=document.createElement('p');p.className='empty';p.textContent='Brak danych.';rh.append(p)}return}
-  let lists=[];try{lists=await Promise.all(days.map(d=>request(`/api/entries?date=${encodeURIComponent(d.date)}`).then(r=>r.entries||[]).catch(()=>[])))}catch(e){lists=days.map(()=>[])}
+  let lists=[];try{lists=await entriesForDates(days.map(d=>d.date))}catch(e){lists=days.map(()=>[])}
 
   // Metryki per dzień
   const dayLabels=['Dziś','Wczoraj','2 dni temu'];
@@ -1228,6 +1225,21 @@ async function drawCamSleep(){
   wrap.append(bcalElem('p','chart-note wg-foot','To nie jest pomiar faz snu: kamera widzi ruch w łóżeczku, mikrofon kamery — dźwięki. Położenie do łóżeczka wykrywa duży ruch dorosłego; zaśnięcie to pierwsze 10 minut prawie bez ruchu. Gdy przez godzinę po położeniu dziecko rusza się prawie cały czas, zasypianie nie jest liczone (sen aktywny). Czas poza łóżeczkiem (karmienie) nie liczy się do snu.'));
   host.replaceChildren(wrap);
 }
+/* Pasek ruchu minuta po minucie dla nocy w starszym formacie (v1, bez analizy v2) — przywrócony w 5.9.0 */
+function camStrip(m,tl,rows){
+  const n=tl.length,W=440,H=92,padL=8,padR=8,top=26,bh=40,pw=W-padL-padR,x=i=>padL+i/n*pw;
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg cam-strip',role:'img','aria-label':'Ruch w łóżeczku minuta po minucie'});
+  svg.append(svgEl('rect',{class:'cs-bg',x:padL,y:top,width:pw,height:bh,rx:9}));
+  const mx=Math.max(1,...tl);
+  tl.forEach((v,i)=>{if(!v)return;const h=Math.max(4,Math.sqrt(v/mx)*bh);const r=svgEl('rect',{class:'cs-mv',x:x(i),y:top+bh-h,width:Math.max(1.4,pw/n),height:h});const t=svgEl('title',{});const tm=new Date((m.startTs+i*60)*1000);t.textContent=`${hm(tm)} — ruch (${v} kl.)`;r.append(t);svg.append(r)});
+  // godziny
+  const s0=m.startTs*1000;let h0=new Date(s0);h0.setMinutes(0,0,0);if(h0.getTime()<s0)h0=new Date(h0.getTime()+3600000);
+  for(let t=h0.getTime();t<=m.endTs*1000;t+=3600000){const i=(t-s0)/60000,xx=x(i);svg.append(svgEl('line',{class:'cs-tick',x1:xx,x2:xx,y1:top+bh,y2:top+bh+4}));const d=new Date(t);if(d.getHours()%2===0){const lb=svgEl('text',{class:'axis-txt',x:xx,y:H-8,'text-anchor':'middle'});lb.textContent=pad(d.getHours());svg.append(lb)}}
+  // karmienia z dziennika w oknie nocy
+  rows.forEach(rw=>{if(rw.type!=='KARMIENIE'&&!rw.type.startsWith('MLEKO'))return;const p=rw.time.split(':');if(p.length<2)return;const d=rw.date.split('-');const t=new Date(+d[0],+d[1]-1,+d[2],+p[0],+p[1]).getTime();if(t<s0||t>m.endTs*1000)return;const xx=x((t-s0)/60000);
+    const g=svgEl('g',{class:'cs-feed'});g.append(svgEl('line',{x1:xx,x2:xx,y1:14,y2:top+bh}),svgEl('circle',{cx:xx,cy:11,r:rw.type==='KARMIENIE'?5:3.6}));const ti=svgEl('title',{});ti.textContent=`${rw.time} ${rw.type==='KARMIENIE'?'karmienie':'butelka'+(rw.ml?' '+rw.ml+' ml':'')}`;g.append(ti);svg.append(g)});
+  return svg;
+}
 function camStripV2(A,rows){
   const c=A.cMin,n=c.length,W=440,H=132,padL=8,padR=8,pw=W-padL-padR,x=i=>padL+i/n*pw;
   const mvT=34,mvH=40,sT=82,sH=16,s0=A.windowStart*1000,xt=ts=>x((ts*1000-s0)/60000);
@@ -1399,7 +1411,6 @@ function camNightsChart(nights,sel){
 /* ============================================================================
    Waga — wykres SVG (pasma WHO + przyrost + pomiary)
    ============================================================================ */
-function openWeight(){navTo('weight')}
 async function saveWeight(){
   const grams=Number($('weightG').value)||0;const n=$('weightNotice');n.className='notice';
   if(grams<2000||grams>15000){n.className='notice error';n.textContent='Podaj wagę 2000–15000 g.';return}
@@ -1537,14 +1548,6 @@ function gainBandPerDay(day){
    z okna ±7 dni wokół każdego tygodnia życia. Pojedyncze ważenia mają błąd rzędu
    ±100 g (pora dnia, ubranie, karmienie), więc różnica dwóch kolejnych pomiarów
    daje "losowe piki" — trend z kilku pomiarów jest stabilny i czytelny. */
-function wgSlope(pts,from,to){
-  const w=pts.filter(p=>p.day>=from&&p.day<=to);
-  if(w.length<2)return null;
-  if(w[w.length-1].day-w[0].day<5)return null;
-  const mx=w.reduce((a,p)=>a+p.day,0)/w.length,my=w.reduce((a,p)=>a+p.g,0)/w.length;
-  let sxy=0,sxx=0;w.forEach(p=>{sxy+=(p.day-mx)*(p.g-my);sxx+=(p.day-mx)*(p.day-mx)});
-  return sxx>0?sxy/sxx:null;
-}
 function wgClass(val,band){
   if(val<=0)return 'neg';
   if(!band)return 'ok';
@@ -1932,7 +1935,7 @@ function memShowPreview(date,r){
 async function renderMemoryReport(date){
   const rep=$('memoryReport');if(!rep)return;rep.replaceChildren();
   const wait=document.createElement('p');wait.className='hint';wait.textContent='Ładowanie...';rep.append(wait);
-  let r;try{r=memAgg((await request(`/api/entries?date=${encodeURIComponent(date)}`).catch(()=>({entries:[]}))).entries||[]);const ti=(state.data&&state.data.nowIso||'').slice(0,10);r.dayOfLife=ti?((state.data&&state.data.developmentDay||0)-Math.round((new Date(ti)-new Date(date))/86400000)):null}catch(e){rep.replaceChildren();const p=document.createElement('p');p.className='hint';p.textContent=e.message;rep.append(p);return}
+  let r;try{r=memAgg(await entriesFor(date).catch(()=>[]));const ti=(state.data&&state.data.nowIso||'').slice(0,10);r.dayOfLife=ti?((state.data&&state.data.developmentDay||0)-Math.round((new Date(ti)-new Date(date))/86400000)):null}catch(e){rep.replaceChildren();const p=document.createElement('p');p.className='hint';p.textContent=e.message;rep.append(p);return}
   await memApplySleep(r,date);
   rep.replaceChildren();
   const s=r.summary||{};
@@ -2090,7 +2093,7 @@ function memPostcard(date,r){
 async function downloadPostcard(){
   const date=state.memDate;if(!date)return;
   let r=state.memReport;
-  if(!r){try{const ed=await request(`/api/entries?date=${encodeURIComponent(date)}`);r=memAgg((ed&&ed.entries)||[]);const ti=(state.data&&state.data.nowIso||'').slice(0,10);r.dayOfLife=ti?((state.data&&state.data.developmentDay||0)-Math.round((new Date(ti)-new Date(date))/86400000)):null}catch(e){toast(e.message,'err');return}}
+  if(!r){try{r=memAgg(await entriesFor(date));const ti=(state.data&&state.data.nowIso||'').slice(0,10);r.dayOfLife=ti?((state.data&&state.data.developmentDay||0)-Math.round((new Date(ti)-new Date(date))/86400000)):null}catch(e){toast(e.message,'err');return}}
   await memApplySleep(r,date);
   try{
     const url=memPostcard(date,r);

@@ -91,7 +91,7 @@ final class CsvRepository implements Repository
         $row = Domain::toCsvRow($type, $when, $ml, $piersLeft, $piersRight);
         return $this->locked(function () use ($row) {
             $ok = file_put_contents($this->file, $row, FILE_APPEND) !== false;
-            if ($ok) $this->bumpRevision();
+            if ($ok) $this->bumpRevision(false);   // dopisanie na końcu: epoka bez zmian (urządzenie dociąga tylko nowe wiersze)
             return $ok;
         });
     }
@@ -252,26 +252,54 @@ final class CsvRepository implements Repository
     // 'stamp' = czas modyfikacji + rozmiar pliku danych (wylapuje tez podmiane przez cPanel),
     // ('nrev' — znacznik nocy z kamery i ustawien, B3 — dokleja api.php.)
     // 'count' zostaje dla zgodnosci ze starszymi stronami (-1 = nieliczone).
+    /** Plik rewizji: „rev epoka” (od 5.9.0; starszy format „rev” czytany jako epoka 0). */
+    private static function readRevisionFile(): array
+    {
+        $f = Config::revisionFile();
+        $t = is_file($f) ? preg_split('/\s+/', trim((string)@file_get_contents($f))) : [];
+        return [(int)($t[0] ?? 0), (int)($t[1] ?? 0)];
+    }
+
     public function revision(): array
     {
-        $rev = 0; $f = Config::revisionFile();
-        if (is_file($f)) $rev = (int)trim((string)@file_get_contents($f));
+        [$rev, $epoch] = self::readRevisionFile();
         clearstatcache();
         $stamp = is_file($this->file) ? (filemtime($this->file) . '-' . filesize($this->file)) : '0';
-        return ['rev' => $rev, 'stamp' => $stamp, 'count' => -1,
+        return ['rev' => $rev, 'stamp' => $stamp, 'count' => -1, 'epoch' => $epoch,
                 'updatedAt' => (new DateTimeImmutable())->format('Y-m-d H:i:s')];
     }
 
-    /** Wywolywane POD blokada locked(). */
-    private function bumpRevision(): void
+    /**
+     * Wywolywane POD blokada locked(). $rewrite = plik przepisany (usunięcie, edycja, import) —
+     * wtedy rośnie też epoka, a urządzenie pobiera cały plik zamiast samych nowych wierszy.
+     */
+    private function bumpRevision(bool $rewrite = true): void
     {
         $f = Config::revisionFile();
-        $cur = 0;
-        if (is_file($f)) $cur = (int)trim((string)file_get_contents($f));
+        [$cur, $epoch] = self::readRevisionFile();
         $dir = dirname($f);
         if (!is_dir($dir)) @mkdir($dir, 0775, true);
-        self::atomicWrite($f, (string)($cur + 1) . "\n");
+        self::atomicWrite($f, ($cur + 1) . ' ' . ($epoch + ($rewrite ? 1 : 0)) . "\n");
     }
+
+    /**
+     * 5.9.0: przyrost dla urządzenia. Zwraca tylko bajty od $from, gdy plik od tamtej pory był wyłącznie
+     * dopisywany: ta sama epoka, $from na granicy wiersza i zgodne CRC-32 ostatnich 32 bajtów przed $from.
+     * null = trzeba wysłać cały plik.
+     */
+    public function csvTail(int $from, int $epoch, string $tailCrc): ?array
+    {
+        [, $e1] = self::readRevisionFile();
+        $raw = $this->rawCsv();
+        [, $e2] = self::readRevisionFile();
+        if ($e1 !== $e2 || $epoch !== $e1 || $from < 32 || $from > strlen($raw) || $raw[$from - 1] !== "\n") return null;
+        if (hash('crc32b', substr($raw, $from - 32, 32)) !== strtolower($tailCrc)) return null;
+        $part = (string)substr($raw, $from);
+        $cut = strrpos($part, "\n");
+        $part = $cut === false ? '' : substr($part, 0, $cut + 1);   // tylko pełne wiersze
+        return ['from' => $from, 'size' => $from + strlen($part), 'epoch' => $e1, 'data' => $part];
+    }
+    public function csvEpoch(): int { return self::readRevisionFile()[1]; }
 
     public function loadSettings(): array
     {
