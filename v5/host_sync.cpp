@@ -174,28 +174,114 @@ static long fetchRevision() {
   return rev;
 }
 
-// Pobiera CSV; przy sukcesie podmienia `csv` i zwraca nowy Store (nullptr = blad).
-static Store *downloadCsv() {
-  dl.limit = HOST_CSV_MAX_BYTES;
-  bool complete = false;
-  const int st = hostGet(HOST_PATH_CSV, dl, bootProgress, &complete);
-  if (st != 200 || !complete || !csvLooksValid(dl.p, dl.len)) {
-    ++dlFails;
-    lastErr = st == 0 ? 2 : (st == 200 ? 4 : 3);
-    Serial.printf("Host: CSV odrzucony (HTTP %d, %u B, komplet %d).\n", st, (unsigned)dl.len, complete);
-    return nullptr;
-  }
-  Store *s = storeParse(dl.p, dl.len);
-  if (!s) { ++dlFails; lastErr = 4; return nullptr; }
-  csv.swap(dl);
+// 5.6.0: pobieranie PRZYROSTOWE. Urzadzenie podaje epoke pliku, swoj rozmiar i CRC-32 ostatnich 32 B;
+// hosting (strona 5.9.0+) odpowiada linia "#LD-PART from= size= epoch=" i SAMYMI nowymi wierszami,
+// a gdy plik byl przepisany (usuniecie, edycja, import) albo cos sie nie zgadza - "#LD-FULL epoch=" i calym
+// plikiem. Starszy hosting ignoruje parametry i zwraca zwykly CSV (jak dawniej). Pelne pobranie i tak co 6 h.
+static long csvEpoch = -1;                     // epoka pliku na hostingu (-1 = nieznana -> pelne pobranie)
+static uint32_t lastFullMs = 0;
+static uint32_t dlPartCount = 0, dlFullCount = 0;
+constexpr uint32_t CSV_FULL_EVERY_MS = 6UL * 3600UL * 1000UL;
+
+static long metaVal(const char *line, const char *key) {
+  const char *k = strstr(line, key);
+  return k ? strtol(k + strlen(key), nullptr, 10) : -1;
+}
+
+static Store *csvFail(int st, const char *why) {
+  ++dlFails;
+  lastErr = st == 0 ? 2 : (st == 200 ? 4 : 3);
+  Serial.printf("Host: CSV odrzucony (HTTP %d, %u B: %s).\n", st, (unsigned)dl.len, why);
   dl.clear();
+  return nullptr;
+}
+
+static void csvOkCommon(Store *s) {
   dlFails = 0;
   lastErr = 0;
   lastDlOk = millis();
   fromCache = false;
   syncedThisBoot = true;
   if (s->crc != cacheCrc) cacheDirty = true;
-  Serial.printf("Host: CSV pobrany (%u B, %u wpisow, %u bledow).\n", (unsigned)csv.len, (unsigned)s->n, (unsigned)s->badLines);
+}
+
+// Pobiera CSV; przy sukcesie podmienia `csv` i zwraca nowy Store (nullptr = blad).
+static Store *downloadCsv() {
+  dl.limit = HOST_CSV_MAX_BYTES;
+  bool complete = false;
+  char path[112];
+  const bool tryPart = csvEpoch >= 0 && csv.len >= 64 && csv.p[csv.len - 1] == '\n' &&
+                       lastFullMs != 0 && millis() - lastFullMs < CSV_FULL_EVERY_MS;
+  if (tryPart)
+    snprintf(path, sizeof path, "%s?epoch=%ld&from=%u&tail=%08lx", HOST_PATH_CSV, csvEpoch, (unsigned)csv.len,
+             (unsigned long)crc32Of(csv.p + csv.len - 32, 32));
+  else
+    snprintf(path, sizeof path, "%s?epoch=-1", HOST_PATH_CSV);
+  const int st = hostGet(path, dl, bootProgress, &complete);
+  if (st != 200 || !complete) return csvFail(st, "niekompletny");
+
+  // opis w pierwszej linii (tylko nowszy hosting)
+  size_t off = 0;
+  bool part = false;
+  long epoch = -1, from = -1, size = -1;
+  if (dl.len > 8 && dl.p[0] == '#') {
+    const size_t lim = dl.len < 160 ? dl.len : 160;
+    const uint8_t *nl = static_cast<const uint8_t *>(memchr(dl.p, '\n', lim));
+    if (!nl) return csvFail(st, "zly opis");
+    char meta[160];
+    const size_t ml = static_cast<size_t>(nl - dl.p);
+    memcpy(meta, dl.p, ml);
+    meta[ml] = 0;
+    off = ml + 1;
+    epoch = metaVal(meta, "epoch=");
+    if (strncmp(meta, "#LD-PART", 8) == 0) {
+      part = true;
+      from = metaVal(meta, "from=");
+      size = metaVal(meta, "size=");
+    } else if (strncmp(meta, "#LD-FULL", 8) != 0) {
+      return csvFail(st, "nieznany opis");
+    }
+  }
+
+  if (part) {
+    const size_t add = dl.len - off;
+    if (from != static_cast<long>(csv.len) || size != static_cast<long>(csv.len + add)) {
+      csvEpoch = -1;                                   // nastepnym razem pelne pobranie
+      return csvFail(st, "przyrost nie pasuje");
+    }
+    PsBuf nb;
+    nb.limit = HOST_CSV_MAX_BYTES;
+    const bool ok = nb.append(csv.p, csv.len) && (add == 0 || nb.append(dl.p + off, add)) && csvLooksValid(nb.p, nb.len);
+    Store *s = ok ? storeParse(nb.p, nb.len) : nullptr;
+    if (!s) {
+      nb.release();
+      csvEpoch = -1;
+      return csvFail(st, "przyrost odrzucony");
+    }
+    csv.swap(nb);
+    nb.release();
+    dl.clear();
+    ++dlPartCount;
+    csvOkCommon(s);
+    Serial.printf("Host: CSV +%u B (przyrost; razem %u B, %u wpisow).\n", (unsigned)add, (unsigned)csv.len, (unsigned)s->n);
+    return s;
+  }
+
+  if (off) {                                           // pelny plik z opisem: zdejmij linie opisu
+    memmove(dl.p, dl.p + off, dl.len - off);
+    dl.len -= off;
+    dl.p[dl.len] = 0;
+  }
+  if (!csvLooksValid(dl.p, dl.len)) return csvFail(st, "zly CSV");
+  Store *s = storeParse(dl.p, dl.len);
+  if (!s) return csvFail(st, "parser");
+  csv.swap(dl);
+  dl.clear();
+  csvEpoch = off ? epoch : -1;                         // stary hosting (bez opisu) -> zawsze pelne
+  lastFullMs = millis();
+  ++dlFullCount;
+  csvOkCommon(s);
+  Serial.printf("Host: CSV pobrany (%u B, %u wpisow, %u bledow, epoka %ld).\n", (unsigned)csv.len, (unsigned)s->n, (unsigned)s->badLines, csvEpoch);
   return s;
 }
 
@@ -451,6 +537,9 @@ HostDiag hostDiag() {
   d.netStackFree = netTask ? uxTaskGetStackHighWaterMark(netTask) : 0;
   d.revPlain = revPlain;
   d.revTls = revTls;
+  d.dlPart = dlPartCount;
+  d.dlFull = dlFullCount;
+  d.csvEpoch = csvEpoch;
   d.plainOk = plainOk;
   d.deviceApi = deviceApi;
   d.pollMs = pollInterval();

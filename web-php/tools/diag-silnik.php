@@ -15,12 +15,13 @@ echo "Dane   (PANEL_DATA_DIR):   " . PANEL_DATA_DIR . "\n";
 echo "PHP: " . PHP_VERSION . ' (' . PHP_SAPI . ")\n\n";
 
 $need = [
-    'api.php' => ['report-mail', 'Ta wersja zna /api/report-mail (5.7.x)'],
+    'api.php' => ['LD-PART', 'Wersja 5.9.0+ (przyrost CSV, ?dates=)'],
     'ReportMailer.php' => ['sendPackage', 'Pakiet e-mail (5.7.1+)'],
     'Report.php' => ['seriesAnchors', 'Raporty dla zakresu dat (5.6.1+)'],
     'ReportPdf.php' => ['hero(', 'Wygląd „Leśna bajka” (5.6.2+)'],
     'cron-raporty.php' => ['ReportMailer::tick', 'Skrypt crona (5.7.0+)'],
     'Insights.php' => ['WFA_BOYS', 'Spostrzeżenia: zmiany tygodnia, centyl, ml/kg (5.8.0+)'],
+    'CsvRepository.php' => ['csvTail', 'Przyrostowe pobieranie dla urządzenia (5.9.0+)'],
     'Domain.php' => ['public static function birthDate', 'Domain zgodny z 5.8.0'],
 ];
 $bad = 0;

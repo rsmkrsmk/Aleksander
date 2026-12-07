@@ -21,6 +21,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 15. [Raporty PDF (5.6.0, 5.12.2026)](#15-raporty-pdf-560-5122026)
 16. [Cykliczna wysyłka raportów e-mailem (5.7.0)](#16-cykliczna-wysyłka-raportów-e-mailem-570)
 17. [Spostrzeżenia: zmiany tygodnia, zasypianie i pobudka, centyl wagi, ml/kg (5.8.0)](#17-spostrzeżenia-zmiany-tygodnia-zasypianie-i-pobudka-centyl-wagi-mlkg-580)
+18. [Optymalizacje 5.9.0 (7.12.2026)](#18-optymalizacje-590-7122026)
 
 ---
 
@@ -174,6 +175,8 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
 | `GET /api/report?range=day\|week\|month&from=RRRR-MM-DD&to=RRRR-MM-DD` | (od 5.6.1) **seria**: jeden PDF z raportami kolejnych dni / tygodni pn–nd / miesięcy z zakresu od–do, na początku zestawienie i klikalny spis (rozdział 15.1); limit 200 dni / 60 tygodni / 36 miesięcy, inaczej `400` z opisem |
 | `GET /api/report-info?range=…&from=…&to=…` | opis serii: `subtitle`, `from`, `to` (początek pierwszego i koniec ostatniego okresu), `count` (liczba raportów), `days`, `entries`, `partial`, `file` |
+| `GET /api/entries?dates=RRRR-MM-DD,…` | (od 5.9.0) wpisy wielu dni (do 62) jednym zapytaniem: `{"days":{"RRRR-MM-DD":[…]}}`; plik czytany raz |
+| `GET /export.csv?epoch=E&from=BAJT&tail=CRC` | (od 5.9.0, dla urządzenia) przyrost: pierwsza linia `#LD-PART from= size= epoch=` + tylko nowe wiersze albo `#LD-FULL epoch=` + cały plik; bez `epoch` — zwykły CSV jak dotąd |
 | `GET /api/insights` | (od 5.8.0) spostrzeżenia, rozdział 17: `week` (co się zmieniło), `rhythm` (noce: zaśnięcie/pobudka + średnie i odchylenia), `centile` (punkty wagi z z-score i centylem WHO), `milkKg` (ml/kg na dobę, 28 dni); pamięć odpowiedzi do godziny, odświeżana przy każdej zmianie danych i zmianie dnia |
 | `GET /api/report-mail` | (od 5.7.0) stan wysyłki e-mailem: `enabled`, `configured`, `recipients` (adresy z ukrytą częścią), `driver` (`mail`/`smtp`), `plans` (rodzaj, kiedy, `next`, `last`), `log` (5 ostatnich zdarzeń). Adresów nie da się tu zmienić |
 | `POST /api/report-mail-test` | (od 5.7.0) próbny raport z poprzedniego tygodnia na adresy z pliku, najwyżej raz na 10 min; `400` z opisem przy błędzie |
@@ -622,4 +625,34 @@ Cztery nowe karty liczone na serwerze (`engine/Insights.php`, `GET /api/insights
 - Nowy: `engine/Insights.php` → `panel-engine/`.
 - Zmienione: `engine/api.php` (trasa `/api/insights`), `engine/Report.php` (zakres dat w `Report::build`), `engine/Domain.php` (`birthDate()` publiczne), `engine/ReportMailer.php` (sekcja w mailu) → `panel-engine/`; `ui/index.html` i `ui/app.js` (`app.js?v=5.8.0`) → `public_html/`.
 - Sprawdzenie po wgraniu: `https://phpmapy1.webd.pro/api/insights` zwraca JSON zaczynający się od `{"week":`.
+
+---
+
+## 18. Optymalizacje 5.9.0 (7.12.2026)
+
+Przegląd całego kodu strony i firmware. Pomiary na danych testowych z ponad 3 miesięcy (3 750 wpisów, 120 KB): każde zapytanie do serwera trwa poniżej 0,2 s (powtórne poniżej 0,02 s), strona przy starcie wysyła 2 zapytania, w bezczynności jedno co 10 s — to było już dobre. Zmienione zostało to, co rosło z czasem albo dublowało pracę:
+
+**1. Urządzenie pobiera tylko nowe wiersze** (strona 5.9.0 + firmware 5.6.0)
+- Dotąd każda zmiana danych (ok. 30 razy dziennie) oznaczała pobranie całego `karmienia.csv` przez HTTPS: dziś 120 KB, po roku ok. 400 KB, czyli kilka–kilkanaście MB dziennie.
+- Teraz plik rewizji `panel-data/karmienia.rev` ma dwie liczby: `rewizja epoka`. **Epoka** rośnie tylko, gdy plik jest przepisywany (usunięcie, poprawka karmienia, import, podmiana); zwykłe dodanie wpisu dopisuje wiersz na końcu i epoki nie zmienia. Starszy format (sama rewizja) jest czytany jako epoka 0 — nic nie trzeba poprawiać ręcznie.
+- Urządzenie wysyła `?epoch=E&from=<rozmiar swojej kopii>&tail=<CRC-32 ostatnich 32 bajtów>`. Serwer odsyła same nowe wiersze (`#LD-PART`) tylko gdy zgadza się epoka, `from` wypada na końcu wiersza i suma kontrolna ostatnich 32 bajtów jest ta sama; w każdym innym przypadku — cały plik (`#LD-FULL`). Do tego urządzenie samo pobiera cały plik po restarcie i co 6 h (gdyby plik zmieniono ręcznie w cPanel).
+- Sprawdzone symulatorem urządzenia: start → cały plik (120 KB); bez zmian → 41 B; po dodaniu wpisu → 75 B; po 2 wpisach → 109 B; po usunięciu → cały plik; zła suma kontrolna → cały plik; za każdym razem kopia urządzenia identyczna z plikiem na serwerze. Strona, raporty i eksport bez parametru `epoch` dostają zwykły CSV jak dotąd. Przy bazie MySQL zawsze cały plik.
+
+**2. Wpisy wielu dni jednym zapytaniem** (strona)
+- Podsumowanie, Rytm (3 dni), Dziennik, Wspomnienia, minioś w kafelkach pytały o każdy dzień osobno, często o te same dni — i każde takie zapytanie czytało na serwerze cały plik. Teraz wspólna funkcja `entriesForDates()` pobiera brakujące dni jednym zapytaniem `GET /api/entries?dates=…` i trzyma je w pamięci strony do 30 s.
+- Pamięć czyści się po każdym zapisie ze strony (dowolne zapytanie inne niż GET) i po zmianie rewizji na hostingu (np. wpis z drugiego telefonu).
+- Przejście przez wszystkie strony i zakładki Statystyk: zapytań o wpisy **6 zamiast 15**. Ze starszym silnikiem (bez `?dates=`) strona sama wraca do zapytań po jednym dniu.
+
+**3. Poprawiony błąd i porządki**
+- Noce z kamery w starszym formacie (bez analizy v2) wywoływały na stronie Sen błąd „camStrip is not defined” (funkcja usunięta przy przebudowie analizy nocy, odwołanie zostało) — pasek ruchu jest przywrócony.
+- Usunięte nieużywane funkcje JS: `buildEntry`, `openWeight`, `wgSlope`.
+- `app.js?v=5.9.0`.
+
+**4. Firmware skompilowany** — po raz pierwszy od 5.5.0 pełną kompilacją (rdzeń 3.3.12, lvgl 9.3.0, GFX 1.6.9, SensorLib 0.5.1; ustawienia jak w README głównym): 2,28 MB programu (13% flasha), 19% RAM globalnego, bez ostrzeżeń z kodu szkicu.
+
+**Wgranie:**
+- `panel-engine/`: `api.php`, `CsvRepository.php` (to wystarczy dla urządzenia 5.6.0).
+- `public_html/`: `index.html`, `app.js` (razem).
+- Firmware: README główne → „Aktualizacja firmware do 5.6.0”.
+- Sprawdzenie: `https://phpmapy1.webd.pro/api/revision` ma pole `"epoch":`; `…/api/entries?dates=2026-12-06,2026-12-07` zwraca `{"days":{…}}`.
 

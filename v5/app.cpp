@@ -339,6 +339,7 @@ void appLoop() {
       const HostDiag hd = hostDiag();
       Serial.printf("Host: rewizja co %u s przez %s (HTTP %u, HTTPS %u), ustawienia z %s\n", (unsigned)(hd.pollMs / 1000),
                     hd.plainOk ? "HTTP" : "HTTPS", (unsigned)hd.revPlain, (unsigned)hd.revTls, hd.deviceApi ? "/api/device" : "/api/status");
+      Serial.printf("Host: CSV pobrania przyrostowe %u, pelne %u, epoka %ld\n", (unsigned)hd.dlPart, (unsigned)hd.dlFull, hd.csvEpoch);
     }
   }
   displayLogEvents();

@@ -38,6 +38,8 @@ struct HostDiag {
   bool plainOk;                              // C1: HTTP dziala (inaczej HTTPS)
   bool deviceApi;                            // C2: hosting ma /api/device
   uint32_t pollMs;                           // C1: biezacy odstep sprawdzania rewizji
+  uint32_t dlPart, dlFull;                   // 5.6.0: pobrania przyrostowe / pelne CSV
+  long csvEpoch;                             // 5.6.0: epoka pliku na hostingu (-1 = nieznana)
 };
 HostDiag hostDiag();
 const char *hostErrorText(int e);

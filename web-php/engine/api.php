@@ -161,6 +161,19 @@ function handle_api(string $route, string $method, Repository $repo): void
         header('Cache-Control: no-store, max-age=0');
         header('Content-Type: text/csv; charset=utf-8');
         header('Content-Disposition: attachment; filename=karmienia.csv');
+        // 5.9.0: urządzenie (firmware 5.6.0+) prosi o przyrost: ?epoch=E&from=BAJT&tail=CRC32 ostatnich 32 B.
+        // Pierwsza linia odpowiedzi to opis: „#LD-PART from= size= epoch=” (dalej tylko nowe wiersze)
+        // albo „#LD-FULL epoch=” (dalej cały plik). Bez ?epoch — zwykły CSV jak dotąd (strona, starsze urządzenia).
+        if (isset($_GET['epoch'])) {
+            if ($repo instanceof CsvRepository) {
+                $t = $repo->csvTail((int)($_GET['from'] ?? 0), (int)$_GET['epoch'], (string)($_GET['tail'] ?? ''));
+                if ($t !== null) { echo '#LD-PART from=' . $t['from'] . ' size=' . $t['size'] . ' epoch=' . $t['epoch'] . "\n" . $t['data']; exit; }
+                echo '#LD-FULL epoch=' . $repo->csvEpoch() . "\n" . $repo->rawCsv();
+                exit;
+            }
+            echo "#LD-FULL epoch=-1\n" . $repo->rawCsv();   // MySQL: zawsze cały plik, urządzenie nie próbuje przyrostu
+            exit;
+        }
         echo $repo->rawCsv();
         exit;
     }
@@ -358,6 +371,17 @@ function handle_api(string $route, string $method, Repository $repo): void
     }
 
     if ($route === 'entries' && $method === 'GET') {
+        // 5.9.0: wiele dni jednym zapytaniem — ?dates=RRRR-MM-DD,RRRR-MM-DD (do 62 dni); plik czytany raz
+        $multi = param('dates');
+        if ($multi !== null && $multi !== '') {
+            $all = $repo->allEntries(); $days = [];
+            foreach (array_slice(array_unique(explode(',', $multi)), 0, 62) as $d) {
+                $d = trim($d);
+                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) continue;
+                $days[$d] = Domain::entriesForDate($all, $d);
+            }
+            sendJson(200, ['days' => $days]);
+        }
         $date = param('date');
         if ($date === null || $date === '') sendJson(400, ['message' => 'Brakuje daty.']);
         $day = Domain::parseWebDateTime($date . 'T12:00');

@@ -161,7 +161,9 @@ Jeśli nadal zdarzają się podwójne przełączenia, zwiększ `TOUCH_RELEASE_HO
 
 ## Diagnostyka i rozwiązywanie problemów
 
-### Po wgraniu nowego firmware (v5.5.1): co sprawdzić
+### Po wgraniu nowego firmware (v5.6.0): co sprawdzić
+
+> **5.6.0 (7.12.2026)** — **pobieranie przyrostowe danych**: po zmianie na hostingu urządzenie pobiera tylko nowe wiersze (kilkadziesiąt bajtów zamiast całego pliku, dziś ok. 120 KB, po roku ok. 400 KB). Cały plik — gdy wpis usunięto lub poprawiono, przy imporcie, po restarcie i dla pewności co 6 h. Wymaga strony 5.9.0 (`web-php/README.md` rozdział 18); ze starszą stroną działa jak dotąd. **Pierwsza wersja sprawdzona pełną kompilacją po 5.5.0** (rdzeń 3.3.12, lvgl 9.3.0, GFX 1.6.9, SensorLib 0.5.1: program 2,28 MB = 13% flasha, RAM globalny 19%, bez ostrzeżeń z kodu szkicu).
 
 > **5.5.1** — poprawka błędu kompilacji w `host_sync.cpp` (linia z `want` miała składnię JavaScript `const want`, a w C++ trzeba `const long want`). Poza tym bez zmian względem 5.5.0.
 
@@ -169,11 +171,13 @@ Otwórz monitor portu (115200). W logu startowym ma być, kolejno:
 
 | Linia w logu | Znaczenie |
 |---|---|
-| `Lesny Dziennik v5.5.1 — tylko wyswietlacz.` | wgrała się właściwa wersja |
+| `Lesny Dziennik v5.6.0 — tylko wyswietlacz.` | wgrała się właściwa wersja |
 | `LCD: poprawka licznika EOF aktywna (pole +296 B, blokada tak).` | **poprawka przesuwania obrazu działa** (sterownik ekranu znaleziony i zabezpieczony) |
 | `LCD: 2 FB w PSRAM, bounce 80 linii, wolny RAM wewn. … KB` | ekran wystartował |
 | `Wi-Fi (...): ... IP ..., ... dBm` | Wi-Fi połączone; sygnał słabszy niż ok. −75 dBm powoduje błędy sieci |
-| `Host: CSV pobrany (... wpisow ...)` | dane z hostingu pobrane |
+| `Host: CSV pobrany (... wpisow, ... bledow, epoka N)` | dane z hostingu pobrane w całości; `epoka -1` = strona starsza niż 5.9.0 (wtedy zawsze cały plik) |
+| `Host: CSV +75 B (przyrost; razem ... B, ... wpisow).` | po dodaniu wpisu na stronie pobrany tylko nowy wiersz (5.6.0) |
+| `Host: CSV pobrania przyrostowe N, pelne M, epoka E` | co kilka minut w statystykach (polecenie diagnostyki): ile było pobrań przyrostowych i pełnych |
 
 Warianty linii o ekranie:
 - `LCD: struktura sterownika nie pasuje ...` albo `LCD: nie znaleziono pol sterownika ...` — poprawka jest wyłączona (inna wersja rdzenia ESP32 niż 3.3.12). Wyślij tę linię razem z wersją rdzenia.
@@ -231,6 +235,13 @@ Zrzuty ekranów robi symulator LVGL (`tools/sim`, scenariusz `tools/sim5/scen_v5
 - **Spostrzeżenia (strona 5.8.0):** „Co się zmieniło” (7 dni wobec 7 wcześniejszych, także w niedzielnym mailu), stałość pory zasypiania i pobudki, dokładny centyl wagi WHO, mleko z butelki w ml/kg na dobę (`web-php/README.md` rozdział 17).
 - Zmiany samej strony (wykresy, analiza) wymagają tylko aktualizacji plików na hostingu, bez wgrywania firmware. Firmware trzeba wgrać dopiero przy zmianach z folderu `v5/`.
 
+### Aktualizacja firmware do 5.6.0 (z 5.5.x)
+Najpierw zaktualizuj stronę do 5.9.0 (`web-php/README.md`, rozdział 18) — wystarczą `panel-engine/api.php` i `panel-engine/CsvRepository.php`. Bez niej 5.6.0 działa jak 5.5.1 (zawsze cały plik).
+1. W folderze szkicu `v5` podmień: `app_config.h`, `app.cpp`, `host_sync.cpp`, `host_sync.h` (gałąź `v5`). **Nie ruszaj `secrets.h`.** Biblioteki bez zmian.
+2. Skompiluj i wgraj jak zwykle.
+3. W logu: `v5.6.0`, potem `Host: CSV pobrany (... epoka N)` z liczbą N ≥ 0. Dodaj na stronie wpis — po kilku–kilkudziesięciu sekundach w logu `Host: CSV +… B (przyrost; …)`, a wpis jest na ekranie.
+4. Gdyby coś było nie tak: usunięcie dowolnego wpisu na stronie wymusza pobranie całego pliku; restart urządzenia — też.
+
 ### Aktualizacja firmware do 5.5.0 (z 5.4.x)
 Najpierw zaktualizuj stronę na hostingu (`web-php/README.md`, rozdział 4 i 14) — bez niej 5.5.0 działa jak 5.4.2 (brak `nrev`).
 1. W Arduino IDE podmień w folderze szkicu `v5` pliki: `app_config.h`, `host_sync.cpp`, `net.cpp`, `stats.cpp` (pobierz z gałęzi `v5`). **Nie ruszaj `secrets.h`.**
@@ -264,6 +275,8 @@ Najpierw zaktualizuj stronę na hostingu (`web-php/README.md`, rozdział 4 i 14)
 | 5.1.0 | poprawka licznika EOF sterownika ekranu (przesuwanie obrazu), detektor przesunięcia, polecenia `l`, `h` |
 | 5.2.0 | linia ostatniej nocy z kamery na karcie Sen (`camNight`) |
 | 5.3.0 | karta Sen: drugi widok „Noc z kamery” (`camDev`); wykres przyrostu wagi jak na hostingu (każdy tydzień, szacunki, norma) |
+| 5.5.1 | poprawka kompilacji `host_sync.cpp` |
+| 5.6.0 | pobieranie przyrostowe CSV (tylko nowe wiersze; pełne po przepisaniu pliku, po restarcie i co 6 h); liczniki w logu |
 | 5.4.0 | koniec mrugania animacji (LVGL czeka, aż sterownik przełączy bufor: `on_frame_buf_complete` + `lv_display_set_flush_wait_cb`), liczniki obrazu w `l` i diagnostyce; krótsze przesuwanie stron i wzrost słupków; rewizja co 10/30/60 s zależnie od użycia i zwykłym HTTP (zapas HTTPS); `/api/device` zamiast `/api/status`; sumy dnia liczone tylko po zmianie danych albo minuty |
 | 5.4.1 | obsługa dotyku: jedno dotknięcie = jedno przełączenie (odporność na zaniki odczytu GT911 + odstęp między kliknięciami), patrz „Obsługa dotyku” |
 | 5.5.0 | noc z kamery i ustawienie powiadomień pobierane od razu po zmianie na hostingu (`nrev`); najdłuższa przerwa dziś jak na stronie; odbiór danych nie może się zapętlić bez limitu czasu (rzadki przypadek w `net.cpp`) |
