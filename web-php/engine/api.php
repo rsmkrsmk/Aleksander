@@ -257,6 +257,21 @@ function handle_api(string $route, string $method, Repository $repo): void
         sendJson($r['ok'] ? 200 : 400, ['message' => $r['ok'] ? 'Próbny raport: ' . $r['msg'] : $r['msg']] + ReportMailer::status($now));
     }
 
+    // 5.10.0: aktualizacja strony prosto z GitHuba (Diagnostyka → „Aktualizacja strony”)
+    if ($route === 'update-check' && $method === 'GET') {
+        require_once __DIR__ . '/Updater.php';
+        sendJson(200, Updater::check(isset($_GET['force'])));
+    }
+    if (($route === 'update-run' || $route === 'update-undo') && $method === 'POST') {
+        require_once __DIR__ . '/Updater.php';
+        try {
+            sendJson(200, $route === 'update-run' ? Updater::run() : Updater::undo());
+        } catch (Throwable $e) {
+            error_log('Aktualizacja: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            sendJson(400, ['ok' => false, 'message' => $e->getMessage()]);
+        }
+    }
+
     if ($route === 'device' && $method === 'GET') {   // B5: lekka odpowiedź dla urządzenia ESP32 (3 pola)
         // C3: pamięć do zmiany dziennika, nocy lub ustawień (najdłużej 1 h)
         $key = statusCacheKey($repo, date('Y-m-d H'));

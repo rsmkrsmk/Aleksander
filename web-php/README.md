@@ -22,6 +22,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 16. [Cykliczna wysyłka raportów e-mailem (5.7.0)](#16-cykliczna-wysyłka-raportów-e-mailem-570)
 17. [Spostrzeżenia: zmiany tygodnia, zasypianie i pobudka, centyl wagi, ml/kg (5.8.0)](#17-spostrzeżenia-zmiany-tygodnia-zasypianie-i-pobudka-centyl-wagi-mlkg-580)
 18. [Optymalizacje 5.9.0 (7.12.2026)](#18-optymalizacje-590-7122026)
+19. [Aktualizacja strony z GitHuba (5.10.0)](#19-aktualizacja-strony-z-githuba-5100)
 
 ---
 
@@ -177,6 +178,9 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/report-info?range=…&from=…&to=…` | opis serii: `subtitle`, `from`, `to` (początek pierwszego i koniec ostatniego okresu), `count` (liczba raportów), `days`, `entries`, `partial`, `file` |
 | `GET /api/entries?dates=RRRR-MM-DD,…` | (od 5.9.0) wpisy wielu dni (do 62) jednym zapytaniem: `{"days":{"RRRR-MM-DD":[…]}}`; plik czytany raz |
 | `GET /export.csv?epoch=E&from=BAJT&tail=CRC` | (od 5.9.0, dla urządzenia) przyrost: pierwsza linia `#LD-PART from= size= epoch=` + tylko nowe wiersze albo `#LD-FULL epoch=` + cały plik; bez `epoch` — zwykły CSV jak dotąd |
+| `GET /api/update-check[?force=1]` | (od 5.10.0) porównanie plików na serwerze z GitHubem: wersje, commit, lista plików do pobrania, czy jest kopia do cofnięcia (wynik pamiętany 60 s, `force` — od nowa) |
+| `POST /api/update-run` | (od 5.10.0) pobiera zmienione pliki z GitHuba, sprawdza i podmienia (z kopią) |
+| `POST /api/update-undo` | (od 5.10.0) przywraca pliki z najnowszej kopii |
 | `GET /api/insights` | (od 5.8.0) spostrzeżenia, rozdział 17: `week` (co się zmieniło), `rhythm` (noce: zaśnięcie/pobudka + średnie i odchylenia), `centile` (punkty wagi z z-score i centylem WHO), `milkKg` (ml/kg na dobę, 28 dni); pamięć odpowiedzi do godziny, odświeżana przy każdej zmianie danych i zmianie dnia |
 | `GET /api/report-mail` | (od 5.7.0) stan wysyłki e-mailem: `enabled`, `configured`, `recipients` (adresy z ukrytą częścią), `driver` (`mail`/`smtp`), `plans` (rodzaj, kiedy, `next`, `last`), `log` (5 ostatnich zdarzeń). Adresów nie da się tu zmienić |
 | `POST /api/report-mail-test` | (od 5.7.0) próbny raport z poprzedniego tygodnia na adresy z pliku, najwyżej raz na 10 min; `400` z opisem przy błędzie |
@@ -656,3 +660,44 @@ Przegląd całego kodu strony i firmware. Pomiary na danych testowych z ponad 3 
 - Firmware: README główne → „Aktualizacja firmware do 5.6.0”.
 - Sprawdzenie: `https://phpmapy1.webd.pro/api/revision` ma pole `"epoch":`; `…/api/entries?dates=2026-12-06,2026-12-07` zwraca `{"days":{…}}`.
 
+---
+
+## 19. Aktualizacja strony z GitHuba (5.10.0)
+
+Od tej wersji stronę aktualizuje się przyciskiem: **Statystyki → Podsumowanie → Diagnostyka → „Aktualizacja strony”**. Bez pobierania plików i bez cPanelu.
+
+**Co widać**
+- wersja na stronie i na GitHubie (gałąź `v4.1-claude-pazdziernik`), skrót commitu, data i opis ostatniej zmiany;
+- stan: **aktualna** / **N do pobrania** (lista plików do rozwinięcia, nowe pliki oznaczone) / **błąd** z opisem;
+- przyciski: **Aktualizuj teraz (N)**, **Sprawdź GitHuba**, **Cofnij aktualizację z …** (gdy jest kopia).
+- Po udanej aktualizacji strona sama się odświeża.
+
+**Jak działa (`panel-engine/Updater.php`)**
+1. Lista plików z API GitHuba (gałąź → commit → drzewo z sumami SHA). Gdy API odmawia (limit 60 zapytań na godzinę na adres serwera — na hostingu współdzielonym może się skończyć), używany jest plik `web-php/manifest.json` z repozytorium (aktualizowany przy każdym commicie: `php web-php/tools/make-manifest.php`).
+2. Pliki `web-php/ui/*` są porównywane z `public_html`, `web-php/engine/*` z `panel-engine`. Pobierane są tylko różniące się pliki, z adresu konkretnego commitu (nie z gałęzi — więc nie trafi się stara kopia z pamięci GitHuba).
+3. Każdy pobrany plik musi mieć sumę zgodną z listą, a pliki PHP — poprawną składnię. Jeśli cokolwiek się nie zgadza, **nic nie jest zapisywane**.
+4. Podmieniane pliki trafiają najpierw do kopii `panel-data/aktualizacje/kopia-RRRRMMDD-GGMMSS/` (z `info.json`; trzymanych jest 5 ostatnich). Zapis każdego pliku przez plik tymczasowy i `rename`, kolejno: silnik, reszta strony, na końcu `index.php`, `index.html`, `app.js`. Błąd w połowie → automatyczny powrót do kopii.
+5. Na koniec czyszczenie OPcache i pamięci odpowiedzi (`panel-data/cache`), wpis w `panel-data/aktualizacja.json`.
+6. **Cofnij** przywraca najnowszą kopię i usuwa pliki, które aktualizacja dodała. Kolejne „Cofnij” sięga do starszej kopii.
+
+**Nigdy nie są ruszane:** `paths.php`, `.htaccess`, `.user.ini`, cały `panel-data`, pliki spoza `ui/` i `engine/` (np. `tools/`, README). Pliki usunięte z repozytorium zostają na serwerze.
+
+**Ustawienia (opcjonalne)** — plik `panel-data/aktualizacja.cfg`; bez niego obowiązują wartości domyślne:
+```ini
+wlaczone = 1                         ; 0 = przycisk pokazuje „wyłączona”
+repo     = "rsmkrsmk/Aleksander"
+galaz    = "v4.1-claude-pazdziernik"
+token    = ""                        ; token GitHuba: tylko dla prywatnego repo albo przy stałym limicie API
+pomin    = ""                        ; np. "engine/config.php" — gdy ten plik ma na serwerze własne zmiany
+```
+
+**Bezpieczeństwo.** Strona nie ma logowania, więc przycisk może nacisnąć każdy z linkiem. Może on jednak tylko pobrać to, co jest na tej gałęzi repozytorium (albo cofnąć do kopii) — adres repozytorium jest zapisany na serwerze, nie przychodzi z przeglądarki. Kto chce, wyłącza aktualizację wpisem `wlaczone = 0`.
+
+**Wymagania hostingu:** cURL albo `allow_url_fopen` (połączenie HTTPS do api.github.com i raw.githubusercontent.com), prawo zapisu PHP do `public_html` i `panel-engine` (na cPanelu standardowo jest). Brak prawa zapisu → lista „Serwer nie pozwala zapisać: …”.
+
+**Pierwsze wgranie (jednorazowo ręcznie, potem już przyciskiem):**
+- `panel-engine/`: `Updater.php` (nowy), `api.php`
+- `public_html/`: `index.php`, `index.html`, `app.js`
+- Sprawdzenie: Diagnostyka → „Aktualizacja strony” ma pokazać **aktualna** (wersja 5.10.0).
+
+Sprawdzone lokalnie w układzie hostingu (public_html / panel-engine / panel-data) z prawdziwym GitHubem: wykrycie 4 różnych plików, pobranie i podmiana z kopią, cofnięcie (pliki identyczne co do bajtu z wcześniejszymi), sprawdzenie listy w 1,2 s.

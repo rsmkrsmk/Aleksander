@@ -457,6 +457,47 @@ function renderDiag(data){
   if(chk)chk.addEventListener('change',async()=>{try{await request('/api/setting',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({key:'sleepTelegram',value:chk.checked?'1':'0'})});toast('Zapisano ustawienie')}catch(e){toast(e.message,'err')}});
 }
 
+/* ---------- 5.10.0: aktualizacja strony z GitHuba (Diagnostyka) ---------- */
+const updFmt=iso=>{if(!iso)return'';const d=new Date(iso.replace(' ','T'));return isNaN(d)?iso:d.toLocaleString('pl-PL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'})};
+function renderUpdate(d,err){
+  const st=$('updState'),ver=$('updVer'),fl=$('updFiles'),note=$('updNote'),run=$('updRun'),undo=$('updUndo');if(!st)return;
+  fl.replaceChildren();run.classList.add('hidden');
+  if(err||!d){st.className='rm-state bad';st.textContent='błąd';ver.textContent='';note.textContent=err||'Brak odpowiedzi.';undo.classList.add('hidden');return}
+  const n=(d.files||[]).length;
+  ver.innerHTML=`Na stronie: <b>${esc(d.version)}</b>`+(d.ok?` · GitHub (${esc(d.branch)}): <b>${esc(d.remoteVersion||'?')}</b>`+(d.commit?` <span style="color:var(--muted)">${esc(d.commit)}</span>`:'')+(d.date?`, ${esc(updFmt(d.date))}`:'')+(d.message?`<span class="upd-msg">${esc(d.message)}</span>`:''):'');
+  if(!d.ok){st.className='rm-state bad';st.textContent=d.enabled===false?'wyłączona':'błąd';note.textContent=d.message||''}
+  else if(!n){st.className='rm-state on';st.textContent='aktualna';note.textContent=`Wszystkie ${d.total-d.skipped} plików zgodne z GitHubem.`}
+  else{
+    st.className='rm-state warn';st.textContent=`${n} do pobrania`;
+    const det=document.createElement('details');det.innerHTML=`<summary>Zmienione pliki (${n})</summary><ul>${d.files.map(f=>`<li>${esc(f.path)}${f.new?' <span class="nw">nowy</span>':''}</li>`).join('')}</ul>`;fl.append(det);
+    if(d.notWritable&&d.notWritable.length){note.textContent='Serwer nie pozwala zapisać: '+d.notWritable.join(', ')+'. Te pliki trzeba wgrać ręcznie.'}
+    else{note.textContent='';run.classList.remove('hidden');run.textContent=`Aktualizuj teraz (${n})`}
+  }
+  if(d.last&&!note.textContent)note.textContent=d.last.undo?`Ostatnio cofnięto aktualizację ${updFmt(d.last.at)}.`:`Ostatnia aktualizacja: ${updFmt(d.last.at)} (${d.last.from} → ${d.last.to}).`;
+  if(d.undo){undo.classList.remove('hidden');undo.textContent=`Cofnij aktualizację z ${updFmt(d.undo.at)}`}else undo.classList.add('hidden');
+}
+async function loadUpdate(force){
+  const st=$('updState');if(!st)return;st.className='rm-state';st.textContent='sprawdzam…';
+  try{renderUpdate(await request('/api/update-check'+(force?'?force=1':''),{timeout:40000}))}catch(e){renderUpdate(null,e.message)}
+}
+async function updAction(kind){
+  const run=kind==='run';
+  if(!confirm(run?'Pobrać zmienione pliki z GitHuba i podmienić je na serwerze?\nPrzed podmianą zostanie zrobiona kopia.':'Przywrócić pliki sprzed ostatniej aktualizacji?'))return;
+  const btns=[$('updRun'),$('updCheck'),$('updUndo')];btns.forEach(b=>b&&(b.disabled=true));
+  const st=$('updState');st.className='rm-state';st.textContent=run?'aktualizuję…':'przywracam…';
+  try{
+    const r=await request(run?'/api/update-run':'/api/update-undo',{method:'POST',timeout:300000});
+    toast(r.message||'Gotowe');
+    if((r.updated||r.restored)>0){$('updNote').textContent=r.message+' Strona odświeży się za chwilę.';setTimeout(()=>location.reload(),1800);return}
+    loadUpdate(true);
+  }catch(e){toast(e.message,'err');$('updNote').textContent=e.message;st.className='rm-state bad';st.textContent='błąd'}
+  finally{btns.forEach(b=>b&&(b.disabled=false))}
+}
+document.addEventListener('click',ev=>{
+  const t=ev.target.closest('#updRun,#updUndo,#updCheck');if(!t)return;
+  if(t.id==='updCheck')loadUpdate(true);else updAction(t.id==='updRun'?'run':'undo');
+});
+
 /* ============================================================================
    Dziennik dnia + wpisy
    ============================================================================ */
@@ -2138,7 +2179,7 @@ document.addEventListener('click',async ev=>{
     case 'rep-next':repStep(1);break;
     case 'import':$('importFile').click();break;
     case 'upload-data':$('uploadDataFile').click();break;
-    case 'toggle-diag':{const c=$('diagCard');c.classList.toggle('hidden');if(!c.classList.contains('hidden')&&state.data)renderDiag(state.data);break;}
+    case 'toggle-diag':{const c=$('diagCard');c.classList.toggle('hidden');if(!c.classList.contains('hidden')){if(state.data)renderDiag(state.data);loadUpdate(false)}break;}
     case 'w-minus':{const w=$('weightG');w.value=Math.max(2000,(Number(w.value)||3700)-10);break;}
     case 'w-plus':{const w=$('weightG');w.value=Math.min(15000,(Number(w.value)||3700)+10);break;}
     case 'w-save':saveWeight();break;

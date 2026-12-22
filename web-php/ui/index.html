@@ -534,6 +534,23 @@ input[type=datetime-local].input{color-scheme:light}
 .rm-plan .l{font-size:.74rem;color:var(--muted);margin-top:3px}
 .rm-plan .l.bad{color:var(--danger)}
 .rm-test{margin-top:10px}
+/* 5.10.0: aktualizacja z GitHuba (Diagnostyka) */
+.upd{margin-top:18px;padding-top:16px;border-top:1.5px dashed var(--brd)}
+.upd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.upd-head h3{margin:0;font-size:.98rem}
+.rm-state.warn{background:color-mix(in srgb,var(--feed) 16%,var(--card));color:var(--ink);border-color:color-mix(in srgb,var(--feed) 45%,var(--brd))}
+.rm-state.bad{background:color-mix(in srgb,var(--danger) 14%,var(--card));color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--brd))}
+.upd-ver{font-size:.8rem;line-height:1.55;color:var(--ink-2)}
+.upd-ver b{color:var(--ink)}
+.upd-ver .upd-msg{display:block;color:var(--muted);font-style:italic}
+.upd-files{margin-top:8px;font-size:.76rem}
+.upd-files:empty{display:none}
+.upd-files summary{cursor:pointer;font-weight:700;color:var(--ink-2)}
+.upd-files ul{margin:6px 0 0;padding-left:18px;color:var(--muted);max-height:180px;overflow:auto}
+.upd-files .nw{color:var(--acc);font-weight:700}
+.upd-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.upd-go{width:auto;padding:10px 18px}
+.upd .rm-help{margin-top:12px}
 .rm-note{font-size:.76rem;font-weight:700;margin:8px 0 0;color:var(--ink-2)}
 .rm-note:empty{display:none}
 .rm-help{font-size:.74rem;line-height:1.5;color:var(--muted);margin:10px 0 0}
@@ -1068,6 +1085,19 @@ svg .f{fill:currentColor;fill-opacity:.2}
       <section class="card hidden" id="diagCard" style="margin-top:16px">
         <div class="m-head" style="margin-bottom:14px"><h2 style="font-size:1.05rem">Diagnostyka</h2></div>
         <div class="diag" id="diagGrid"></div>
+        <!-- 5.10.0: aktualizacja strony prosto z GitHuba -->
+        <div class="upd" id="updBox">
+          <div class="upd-head"><h3>Aktualizacja strony</h3><span class="rm-state" id="updState">…</span></div>
+          <div class="upd-ver" id="updVer"></div>
+          <div class="upd-files" id="updFiles"></div>
+          <p class="rm-note" id="updNote"></p>
+          <div class="upd-btns">
+            <button type="button" class="btn acc upd-go hidden" id="updRun">Aktualizuj teraz</button>
+            <button type="button" class="u-btn" id="updCheck">Sprawdź GitHuba</button>
+            <button type="button" class="u-btn hidden" id="updUndo">Cofnij ostatnią aktualizację</button>
+          </div>
+          <p class="rm-help">Pobiera z GitHuba tylko zmienione pliki strony i silnika. Nie rusza danych, <b>paths.php</b> ani <b>.htaccess</b>. Przed podmianą robi kopię (panel-data/aktualizacje), więc każdą aktualizację można cofnąć.</p>
+        </div>
       </section>
       <div class="sysinfo" id="sysinfo"></div>
     </section>
@@ -1304,6 +1334,6 @@ svg .f{fill:currentColor;fill-opacity:.2}
   });
 })();
 </script>
-<script src="app.js?v=5.9.0"></script>
+<script src="app.js?v=5.10.0"></script>
 </body>
 </html>

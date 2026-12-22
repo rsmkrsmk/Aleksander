@@ -15,7 +15,8 @@ echo "Dane   (PANEL_DATA_DIR):   " . PANEL_DATA_DIR . "\n";
 echo "PHP: " . PHP_VERSION . ' (' . PHP_SAPI . ")\n\n";
 
 $need = [
-    'api.php' => ['LD-PART', 'Wersja 5.9.0+ (przyrost CSV, ?dates=)'],
+    'api.php' => ['update-check', 'Wersja 5.10.0+ (aktualizacja z GitHuba)'],
+    'Updater.php' => ['const VERSION', 'Aktualizacja z GitHuba (5.10.0+)'],
     'ReportMailer.php' => ['sendPackage', 'Pakiet e-mail (5.7.1+)'],
     'Report.php' => ['seriesAnchors', 'Raporty dla zakresu dat (5.6.1+)'],
     'ReportPdf.php' => ['hero(', 'Wygląd „Leśna bajka” (5.6.2+)'],
