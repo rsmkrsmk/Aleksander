@@ -10,6 +10,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/paths.php';
+if (!defined('PANEL_UI_DIR')) define('PANEL_UI_DIR', __DIR__);   // 5.10.0: dla aktualizacji z GitHuba
 
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
