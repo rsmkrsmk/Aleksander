@@ -13,7 +13,7 @@ declare(strict_types=1);
 
 final class SleepAnalysis
 {
-    const TUNE_VERSION = 2;
+    const TUNE_VERSION = 3;   // 3 (5.11.0): szacowane wpisy snu nie potwierdzaja polozenia
     const T = [
         'activeC' => 4,          // minuta aktywna: >= 4 klatki z ruchem (z 120)
         'quietC' => 1,           // minuta spokojna: <= 1 klatka z ruchem
@@ -41,19 +41,32 @@ final class SleepAnalysis
         'eveningUntil' => 23,    // dziennik jako zapas położenia wieczornego: SEN_START przed 23:00
     ];
 
-    /** Wpisy dziennika (date,time,type,ml) jako [ts, type, ml] w zakresie [a, b]. */
+    /** Wpisy dziennika jako [ts, type, ml] w zakresie [a, b], po czasie. Szacowane wpisy snu maja ml = 1.
+     *  5.11.0: caly dziennik jest przeliczany i sortowany raz na zapytanie, a noc bierze z niego swoj wycinek. */
     public static function diaryRows(array $entries, int $a, int $b): array
     {
-        $out = [];
-        foreach ($entries as $e) {
-            $d = (string)($e['date'] ?? ''); $t = (string)($e['time'] ?? '');
-            if (strlen($d) !== 10 || strlen($t) < 5) continue;
-            $ts = strtotime($d . ' ' . substr($t, 0, 5));
-            if ($ts === false || $ts < $a || $ts > $b) continue;
-            $out[] = [$ts, (string)$e['type'], (int)($e['ml'] ?? 0)];
+        static $src = null, $all = [];
+        if ($src !== $entries) {
+            $src = $entries; $all = [];
+            foreach ($entries as $i => $e) {
+                if (($e['auto'] ?? 0) === 2) continue;
+                $ts = Domain::ts((string)($e['date'] ?? ''), (string)($e['time'] ?? ''));
+                if ($ts === null) continue;
+                $all[] = [$ts, (string)$e['type'], !empty($e['auto']) ? Config::SLEEP_AUTO_MARK : (int)($e['ml'] ?? 0), $i];
+            }
+            usort($all, static fn($x, $y) => $x[0] <=> $y[0] ?: $x[3] <=> $y[3]);
         }
-        usort($out, static fn($x, $y) => $x[0] <=> $y[0]);
+        $lo = 0; $hi = count($all);
+        while ($lo < $hi) { $m = ($lo + $hi) >> 1; if ($all[$m][0] < $a) $lo = $m + 1; else $hi = $m; }
+        $out = [];
+        for ($n = count($all); $lo < $n && $all[$lo][0] <= $b; $lo++) $out[] = array_slice($all[$lo], 0, 3);
         return $out;
+    }
+
+    /** Czy wiersz dziennika to sen dopisany automatycznie (szacunek). */
+    public static function isAutoSleep(array $r): bool
+    {
+        return ($r[1] === 'SEN_START' || $r[1] === 'SEN_STOP') && (int)$r[2] === Config::SLEEP_AUTO_MARK;
     }
 
     public static function isFeed(string $type): bool
@@ -108,7 +121,9 @@ final class SleepAnalysis
         }
 
         $feeds = array_values(array_filter($diary, static fn($r) => self::isFeed($r[1])));
-        $sleepStarts = array_values(array_filter($diary, static fn($r) => $r[1] === 'SEN_START'));
+        // 5.11.0: potwierdza tylko „Zasnal” z przycisku; szacunek (karmienie + 60 min) to najwyzej zapas polozenia
+        $sleepStarts = array_values(array_filter($diary, static fn($r) => $r[1] === 'SEN_START' && !self::isAutoSleep($r)));
+        $sleepGuess = array_values(array_filter($diary, static fn($r) => $r[1] === 'SEN_START' && self::isAutoSleep($r)));
 
         // ---- położenia i zasypianie
         $placements = []; $removals = [];
@@ -133,12 +148,12 @@ final class SleepAnalysis
         $hasEvening = false;
         foreach ($placements as $p) if ($p['status'] !== 'przerwane') { $hasEvening = true; break; }
         if (!$hasEvening) {
-            foreach ($sleepStarts as $r) {
+            foreach (array_merge($sleepStarts, $sleepGuess) as $r) {
                 $hr = (int)date('G', $r[0]);
                 if ($r[0] < $ws || $hr < 12 || $hr >= $T['eveningUntil']) continue;
                 $next = PHP_INT_MAX;
                 foreach ($bursts as $b) if ($b['start'] > $r[0]) { $next = $b['start']; break; }
-                array_unshift($placements, self::settle($r[0], $next, 'dziennik', $c, $m, $ws, $n));
+                array_unshift($placements, self::settle($r[0], $next, self::isAutoSleep($r) ? 'szacunek' : 'dziennik', $c, $m, $ws, $n));
                 break;
             }
         }

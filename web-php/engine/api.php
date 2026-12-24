@@ -49,17 +49,21 @@ function param(string $key, ?string $default = null): ?string
  *   - jeden rodzaj => cala ilosc idzie do niego,
  *   - oba rodzaje (dawne "mieszane" bez osobnych ilosci) => milkMl dzielone rowno
  *     (reszta do matki), aby suma sie zgadzala.
- * Kazda ilosc > 0 jest ograniczana do zakresu MILK_ML_MIN..MILK_ML_MAX (clamp).
+ * 5.11.0: ilosc spoza zakresu MILK_ML_MIN..MILK_ML_MAX konczy sie bledem 400 z komunikatem
+ * (dawniej 240 ml zapisywalo sie jako 200 ml bez ostrzezenia).
  */
 function milkAmountsFromParams(): array
 {
-    $clampMl = static function (int $v): int {
-        if ($v <= 0) return 0;
-        return max(Config::MILK_ML_MIN, min($v, Config::MILK_ML_MAX));
+    $check = static function (int $v, int $min): int {
+        if ($v === 0) return 0;
+        if ($v < $min || $v > Config::MILK_ML_MAX) {
+            sendJson(400, ['message' => 'Ilość mleka musi być od ' . Config::MILK_ML_MIN . ' do ' . Config::MILK_ML_MAX . ' ml (podano ' . $v . ' ml). Nic nie zapisano.']);
+        }
+        return $v;
     };
     // Preferuj nowy format z osobnymi ilosciami.
     if (param('milkMotherMl') !== null || param('milkModifiedMl') !== null) {
-        return [$clampMl((int)param('milkMotherMl', '0')), $clampMl((int)param('milkModifiedMl', '0'))];
+        return [$check((int)param('milkMotherMl', '0'), Config::MILK_ML_MIN), $check((int)param('milkModifiedMl', '0'), Config::MILK_ML_MIN)];
     }
     // Wsteczna zgodnosc: jedna ilosc + wybor rodzaju.
     $mother = param('milkMother') === '1';
@@ -69,13 +73,44 @@ function milkAmountsFromParams(): array
         $mother = ($mt === 'MLEKO_MATKI' || $mt === 'MLEKO_MIESZANE');
         $modified = ($mt === 'MLEKO_MODYFIKOWANE' || $mt === 'MLEKO_MIESZANE');
     }
-    $ml = (int)param('milkMl', '0');
-    if ($ml <= 0 || (!$mother && !$modified)) return [0, 0];
+    $ml = $check((int)param('milkMl', '0'), Config::MILK_ML_MIN);
+    if ($ml === 0 || (!$mother && !$modified)) return [0, 0];
     if ($mother && $modified) {
         $half = intdiv($ml, 2);
-        return [$clampMl($ml - $half), $clampMl($half)]; // reszta do matki
+        return [$ml - $half, $half]; // reszta do matki
     }
-    return $mother ? [$clampMl($ml), 0] : [0, $clampMl($ml)];
+    return $mother ? [$ml, 0] : [0, $ml];
+}
+
+/** Minuty z jednej piersi: 0..BREAST_MIN_MAX, inaczej blad 400. */
+function breastMinutes(string $key): int
+{
+    $v = (int)param($key, '0');
+    if ($v < 0 || $v > Config::BREAST_MIN_MAX) sendJson(400, ['message' => 'Czas karmienia piersią musi być od 0 do ' . Config::BREAST_MIN_MAX . ' min. Nic nie zapisano.']);
+    return $v;
+}
+
+/** Ilosc odciagnietego mleka: ML_MIN..ML_MAX, inaczej blad 400. */
+function pumpedMl(): int
+{
+    $v = (int)param('ml', '0');
+    if ($v < Config::ML_MIN || $v > Config::ML_MAX) sendJson(400, ['message' => 'Odciągnięte mleko: podaj ilość od ' . Config::ML_MIN . ' do ' . Config::ML_MAX . ' ml. Nic nie zapisano.']);
+    return $v;
+}
+
+/**
+ * 5.11.0: jeden zapis = wszystkie jego wiersze naraz, a odpowiedz „Zapisano” tylko wtedy, gdy naprawde sa w pliku.
+ * Powtorka (podwojne dotkniecie, ponowienie po zerwanym polaczeniu) nie dodaje drugiego wpisu: strona wysyla ?key=
+ * z otwartego formularza (pamietany 10 minut), a bez niego liczy sie identyczna tresc w ciagu 5 sekund.
+ */
+function saveRows(Repository $repo, array $rows, string $okMessage): void
+{
+    $key = (string)param('key', '');
+    if (preg_match('/^[A-Za-z0-9_-]{6,64}$/', $key)) $r = $repo->appendMany($rows, 'k:' . $key, 600);
+    else $r = $repo->appendMany($rows, 'h:' . md5(json_encode(array_map(static fn($x) => [$x[0], $x[1]->format('Y-m-d H:i'), array_slice($x, 2)], $rows))), 5);
+    if ($r === 'fail') sendJson(500, ['message' => 'Nie zapisano: serwer nie mógł dopisać wpisu do pliku (brak miejsca albo praw do zapisu). Spróbuj ponownie.']);
+    if ($r === 'dup') sendJson(200, ['message' => $okMessage, 'duplicate' => true]);
+    sendJson(201, ['message' => $okMessage]);
 }
 
 /** camNight (skrót ostatniej pełnej nocy) i camDev (widok urządzenia) z JEDNEGO wywołania analyses(16) (B2). */
@@ -124,7 +159,8 @@ function nightsSettingsStamp(): int
 function statusCacheKey(Repository $repo, string $timePart): string
 {
     $r = $repo->revision();   // C1: bez czytania CSV (rewizja + czas modyfikacji i rozmiar pliku)
-    return md5(($r['rev'] ?? 0) . '|' . ($r['stamp'] ?? '') . '|' . nightsSettingsStamp() . '|' . $timePart);
+    static $ver = null; $ver ??= (int)@filemtime(__FILE__);   // po aktualizacji strony stara pamiec sie nie liczy
+    return md5($ver . '|' . ($r['rev'] ?? 0) . '|' . ($r['stamp'] ?? '') . '|' . nightsSettingsStamp() . '|' . $timePart);
 }
 
 /** Pamiec odpowiedzi (B2/C3): zwraca zapisane cialo, gdy klucz sie zgadza i plik nie starszy niz $maxAge s. */
@@ -278,7 +314,10 @@ function handle_api(string $route, string $method, Repository $repo): void
         if (($c = cacheGet('device', $key, 3600)) !== null) sendJson(200, $c);
         $entries = $repo->allEntries();
         [$camNight, $camDev, $camErr] = camViews($entries) + [2 => false];
-        $body = ['sleepTelegram' => $repo->loadSettings()['sleepTelegram'], 'camNight' => $camNight, 'camDev' => $camDev];
+        // 5.11.0: sen wg kamery z ostatnich 16 nocy (firmware 5.7.0+): „polozenie,koniec,znana pobudka,od-do|od-do;…” w minutach od 1970
+        $camSleep = implode(';', array_map(static fn($n) => intdiv($n['placed'], 60) . ',' . intdiv($n['end'], 60) . ',' . ($n['known'] ? 1 : 0) . ','
+            . implode('|', array_map(static fn($x) => intdiv($x[0], 60) . '-' . intdiv($x[1], 60), $n['segs'])), SleepStats::cameraSleep($entries, 16)));
+        $body = ['sleepTelegram' => $repo->loadSettings()['sleepTelegram'], 'camNight' => $camNight, 'camDev' => $camDev, 'camSleep' => $camSleep];
         if (!$camErr) cachePut('device', $key, $body);   // blad analizy nie zostaje w pamieci na godzine
         sendJson(200, $body);
     }
@@ -289,11 +328,12 @@ function handle_api(string $route, string $method, Repository $repo): void
         $key = statusCacheKey($repo, date('Y-m-d H:i'));
         if (($c = cacheGet('status', $key, 15)) !== null) sendJson(200, $c);
         $entries = $repo->allEntries();
-        $latest = Domain::loadLatestEntries($entries, $now);
+        $cam = SleepStats::cameraSleep($entries, 16);
+        $latest = Domain::loadLatestEntries($entries, $now, $cam);
         $ageDays = Domain::calculateAgeDays($now);
         $ww = Domain::wakeWindowMinutes($ageDays);
         $need = Domain::sleepNeedMinutes($ageDays);
-        $built = Domain::buildDayStats($entries, $now);
+        $built = Domain::buildDayStats($entries, $now, $cam);
         $stats = $built['stats'];
         $today = $stats[0];
         $settings = $repo->loadSettings();
@@ -350,6 +390,8 @@ function handle_api(string $route, string $method, Repository $repo): void
             'longestFeedingGapMin' => $latest['longestFeedingGapMin'],
             'sleepInProgress' => $latest['sleepInProgress'],
             'sleepState' => $sleepState,
+            'sleepSrc' => $latest['sleepSrc'],               // kamera | przycisk | szacunek
+            'sleepEstMin' => $today['sleepEstMin'],
             'sleepSinceMin' => $sleepSinceMin,
             'wakeSinceMin' => $wakeSinceMin,
             'wakeWindowMinMin' => $ww['minMin'],
@@ -405,6 +447,24 @@ function handle_api(string $route, string $method, Repository $repo): void
         sendJson(200, ['date' => $target, 'entries' => Domain::entriesForDate($repo->allEntries(), $target)]);
     }
 
+    // 5.11.0: gotowe sesje snu dla wykresow (te same co w statusie i raportach): [od, do, zrodlo k|p|s, minuty szacunku, trwa]
+    if ($route === 'sleep-sessions' && $method === 'GET') {
+        $all = $repo->allEntries(); $days = max(1, min(1500, (int)param('days', '60')));
+        $from = $now->getTimestamp() - $days * 86400; $out = [];
+        foreach (Domain::sleepSessions($all, $now->getTimestamp(), SleepStats::cameraSleep($all)) as $s) {
+            if ($s['stop'] >= $from) $out[] = [$s['start'], $s['stop'], $s['src'][0], $s['est'], $s['open'] ? 1 : 0];
+        }
+        sendJson(200, ['now' => $now->getTimestamp(), 'sessions' => $out]);
+    }
+
+    // 5.11.0: codzienne kopie pliku danych na serwerze (panel-data/kopie)
+    if ($route === 'data-backups' && $method === 'GET') {
+        $l = CsvRepository::dailyBackups(); $n = count($l);
+        $d = static fn(string $f) => substr(basename($f), 10, 10);
+        sendJson(200, ['count' => $n, 'keep' => Config::DAILY_BACKUPS, 'first' => $n ? $d($l[0]) : null, 'last' => $n ? $d($l[$n - 1]) : null,
+                       'bytes' => $n ? (int)filesize($l[$n - 1]) : 0]);
+    }
+
     if ($route === 'weight-series' && $method === 'GET') {
         $all = $repo->allEntries();
         sendJson(200, [
@@ -423,59 +483,47 @@ function handle_api(string $route, string $method, Repository $repo): void
 
     if ($route === 'entry' && $method === 'POST') {
         $type = param('type');
-        if ($type === null || param('when') === null || param('ml') === null) sendJson(400, ['message' => 'Niepelne dane formularza.']);
+        if ($type === null || param('when') === null || param('ml') === null) sendJson(400, ['message' => 'Niepełne dane formularza.']);
         $ml = (int)param('ml', '0');
         $when = Domain::parseWebDateTime((string)param('when'));
-        if ($when === null) sendJson(400, ['message' => 'Nieprawidlowy czas wpisu.']);
+        if ($when === null) sendJson(400, ['message' => 'Nieprawidłowy czas wpisu.']);
         // Zapis w przyszlosci nie ma sensu — odrzucamy (tolerancja +60 s).
-        if ($when->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie moze byc w przyszlosci.']);
+        if ($when->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie może być w przyszłości.']);
 
         if (Domain::isMilkType($type)) {
-            if ($ml < Config::MILK_ML_MIN || $ml > Config::MILK_ML_MAX) sendJson(400, ['message' => 'Nieprawidlowa ilosc mleka.']);
-            $repo->append($type, $when, $ml);
-            sendJson(201, ['message' => 'Wpis mleka zapisany w pamieci urzadzenia.']);
+            if ($ml < Config::MILK_ML_MIN || $ml > Config::MILK_ML_MAX) sendJson(400, ['message' => 'Ilość mleka musi być od ' . Config::MILK_ML_MIN . ' do ' . Config::MILK_ML_MAX . ' ml.']);
+            saveRows($repo, [[$type, $when, $ml]], 'Zapisano mleko.');
         }
         if ($type === 'WAGA') {
-            if ($ml < Config::WEIGHT_MIN_G || $ml > Config::WEIGHT_MAX_G) sendJson(400, ['message' => 'Nieprawidlowa waga (gramy).']);
-            $repo->append('WAGA', $when, $ml);
-            sendJson(201, ['message' => 'Zapisano wage.']);
+            if ($ml < Config::WEIGHT_MIN_G || $ml > Config::WEIGHT_MAX_G) sendJson(400, ['message' => 'Nieprawidłowa waga (w gramach).']);
+            saveRows($repo, [['WAGA', $when, $ml]], 'Zapisano wagę.');
         }
-        if (!Domain::isMilkType($type) && $type !== 'KARMIENIE') {
+        if ($type !== 'KARMIENIE') {
             if (!in_array($type, ['ODCIAGANIE', 'PIELUCHA_MOKRA', 'PIELUCHA_BRUDNA', 'WITAMINA_D', 'KAPIEL'], true)) sendJson(400, ['message' => 'Nieznany typ zdarzenia.']);
             if ($type === 'WITAMINA_D') {
                 $todayS = Domain::dayStatsForOffset($repo->allEntries(), 0, $when);
-                if ($todayS['vitaminD']) sendJson(200, ['message' => 'Witamina D juz zapisana dzisiaj.']);
+                if ($todayS['vitaminD']) sendJson(200, ['message' => 'Witamina D jest już dziś zapisana.']);
             }
-            $repo->append($type, $when, $ml);
-            sendJson(201, ['message' => 'Zapisano zdarzenie.']);
+            saveRows($repo, [[$type, $when, $type === 'ODCIAGANIE' ? pumpedMl() : 0]], 'Zapisano.');
         }
-        if ($type !== 'KARMIENIE' || $ml !== 0) sendJson(400, ['message' => 'Karmienie nie wymaga ilosci ml; podaj ja tylko dla Butelki.']);
+        if ($ml !== 0) sendJson(400, ['message' => 'Karmienie piersią nie ma ilości w ml — podaj ją przy butelce.']);
         $extraMilk = param('extraMilk') === '1';
         // Mleko rozbite na DWIE osobne ilosci (mleko mieszane = obie > 0 => dwa wiersze).
         [$motherMl, $modifiedMl] = $extraMilk ? milkAmountsFromParams() : [0, 0];
         if ($extraMilk && $motherMl === 0 && $modifiedMl === 0) {
-            sendJson(400, ['message' => 'Zaznacz rodzaj mleka (matki i/lub modyfikowane) i podaj ilosc.']);
+            sendJson(400, ['message' => 'Zaznacz rodzaj mleka (matki i/lub modyfikowane) i podaj ilość.']);
         }
-        $clamp = static fn($v, $lo, $hi) => max($lo, min((int)$v, $hi));
-        $repo->append('KARMIENIE', $when, $ml, $clamp(param('lewaMin', '0'), 0, 120), $clamp(param('prawaMin', '0'), 0, 120));
-        if ($motherMl > 0)   $repo->append('MLEKO_MATKI', $when, $motherMl);
-        if ($modifiedMl > 0) $repo->append('MLEKO_MODYFIKOWANE', $when, $modifiedMl);
-
-        // Auto-sen przy karmieniu (WWW): dziecko "obudzilo sie" 30 min przed
-        // karmieniem (SEN_STOP T-30) i "zasnieto" 1h po (SEN_START T+60). Jesli
-        // dziecko w chwili wpisu spalo, najpierw zamykamy biezacy sen (SEN_STOP teraz).
-        if ($type === 'KARMIENIE') {
-            $latest = Domain::loadLatestEntries($repo->allEntries(), new DateTimeImmutable());
-            if ($latest['sleepInProgress']) $repo->append('SEN_STOP', new DateTimeImmutable(), 0);
-            $repo->append('SEN_STOP', $when->modify('-30 minutes'), 0);
-            $repo->append('SEN_START', $when->modify('+60 minutes'), 0);
-        }
-
-        sendJson(201, $extraMilk ? ['message' => 'Zapisano karmienie i mleko.'] : ['message' => 'Karmienie zapisane w pamieci urzadzenia.']);
+        $rows = [['KARMIENIE', $when, 0, breastMinutes('lewaMin'), breastMinutes('prawaMin')]];
+        if ($motherMl > 0)   $rows[] = ['MLEKO_MATKI', $when, $motherMl];
+        if ($modifiedMl > 0) $rows[] = ['MLEKO_MODYFIKOWANE', $when, $modifiedMl];
+        // Auto-sen przy karmieniu: „obudzil sie” 30 min przed i „zasnal” 60 min po. 5.11.0: to SZACUNEK (znacznik
+        // w kolumnie ml) — ustepuje nocom z kamery i przyciskom; karmienie wpisane wstecz nie konczy juz trwajacego snu.
+        foreach (Domain::autoSleepFor($when) as [$t, $w]) $rows[] = [$t, $w, Config::SLEEP_AUTO_MARK];
+        saveRows($repo, $rows, $extraMilk ? 'Zapisano karmienie i mleko.' : 'Zapisano karmienie.');
     }
 
     if ($route === 'delete-entry' && $method === 'POST') {
-        if (param('line') === null) sendJson(400, ['message' => 'Brakuje indeksu linii do usuniecia.']);
+        if (param('line') === null) sendJson(400, ['message' => 'Brakuje numeru wpisu do usunięcia.']);
         // A5: strona podaje tez date, godzine i typ — usuwamy tylko, gdy wiersz sie zgadza
         $expect = null;
         if (param('date') !== null || param('time') !== null || param('type') !== null) {
@@ -484,25 +532,25 @@ function handle_api(string $route, string $method, Repository $repo): void
         // A4: przy karmieniu mozna usunac tez mleko z ta sama godzina
         $result = $repo->deleteByIndex((int)param('line'), $expect, param('withMilk') === '1');
         if (!empty($result['stale'])) sendJson(409, ['message' => 'Lista wpisów zmieniła się w międzyczasie — odśwież i spróbuj ponownie.']);
-        if (!$result['ok']) sendJson(400, ['message' => 'Nie udalo sie usunac wpisu.']);
-        sendJson(200, ['message' => 'Usunieto: ' . ($result['removed'] ?? ''), 'removed' => $result['removed'] ?? '']);
+        if (!$result['ok']) sendJson(400, ['message' => 'Nie udało się usunąć wpisu.']);
+        sendJson(200, ['message' => 'Usunięto: ' . ($result['removed'] ?? ''), 'removed' => $result['removed'] ?? '']);
     }
 
     if ($route === 'update-feeding' && $method === 'POST') {
-        if (param('feedLine') === null || param('when') === null) sendJson(400, ['message' => 'Niepelne dane edycji.']);
+        if (param('feedLine') === null || param('when') === null) sendJson(400, ['message' => 'Niepełne dane edycji.']);
         $when = Domain::parseWebDateTime((string)param('when'));
-        if ($when === null) sendJson(400, ['message' => 'Nieprawidlowy czas karmienia.']);
+        if ($when === null) sendJson(400, ['message' => 'Nieprawidłowy czas karmienia.']);
         // Zapis w przyszlosci nie ma sensu — odrzucamy (tolerancja +60 s).
-        if ($when->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie moze byc w przyszlosci.']);
+        if ($when->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie może być w przyszłości.']);
         // Docelowe mleko: milkRemove=1 => brak mleka; inaczej DWIE osobne ilosci
         // (mleko mieszane = obie > 0 => dwa wiersze MLEKO_MATKI + MLEKO_MODYFIKOWANE).
         $motherMl = 0; $modifiedMl = 0;
         if (param('milkRemove') !== '1') {
             [$motherMl, $modifiedMl] = milkAmountsFromParams();
-            if ($motherMl === 0 && $modifiedMl === 0) sendJson(400, ['message' => 'Zaznacz rodzaj mleka i podaj ilosc albo usun mleko.']);
+            if ($motherMl === 0 && $modifiedMl === 0) sendJson(400, ['message' => 'Zaznacz rodzaj mleka i podaj ilość albo usuń mleko.']);
         }
         $result = $repo->updateFeeding((int)param('feedLine'), $when, $motherMl, $modifiedMl);
-        if (!$result['ok']) sendJson(400, ['message' => $result['message'] ?? 'Nie udalo sie zapisac zmian.']);
+        if (!$result['ok']) sendJson(400, ['message' => $result['message'] ?? 'Nie udało się zapisać zmian.']);
         sendJson(200, ['message' => $result['message'] ?? 'Zapisano zmiany.']);
     }
 
@@ -512,26 +560,21 @@ function handle_api(string $route, string $method, Repository $repo): void
         $when = new DateTimeImmutable();
         if (param('when') !== null) {
             $parsed = Domain::parseWebDateTime((string)param('when'));
-            if ($parsed === null) sendJson(400, ['message' => 'Nieprawidlowy czas zdarzenia.']);
+            if ($parsed === null) sendJson(400, ['message' => 'Nieprawidłowy czas zdarzenia.']);
             // Zapis w przyszlosci nie ma sensu — odrzucamy (tolerancja +60 s).
-            if ($parsed->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie moze byc w przyszlosci.']);
+            if ($parsed->getTimestamp() > (new DateTimeImmutable())->getTimestamp() + 60) sendJson(400, ['message' => 'Czas wpisu nie może być w przyszłości.']);
             $when = $parsed;
         }
         if ($type === 'WAGA') {
             $grams = (int)param('ml', '0');
-            if ($grams < Config::WEIGHT_MIN_G || $grams > Config::WEIGHT_MAX_G) sendJson(400, ['message' => 'Nieprawidlowa waga (gramy).']);
-            $repo->append('WAGA', $when, $grams);
-            sendJson(201, ['message' => 'Zapisano wage.']);
+            if ($grams < Config::WEIGHT_MIN_G || $grams > Config::WEIGHT_MAX_G) sendJson(400, ['message' => 'Nieprawidłowa waga (w gramach).']);
+            saveRows($repo, [['WAGA', $when, $grams]], 'Zapisano wagę.');
         }
-        $ml = max(0, min((int)param('ml', '0'), Config::ML_MAX));
-        if ($type === 'ODCIAGANIE' && $ml < Config::ML_MIN) sendJson(400, ['message' => 'Podaj ilosc odciagnietego mleka.']);
         if ($type === 'WITAMINA_D') {
             $todayS = Domain::dayStatsForOffset($repo->allEntries(), 0, $when);
-            if ($todayS['vitaminD']) sendJson(200, ['message' => 'Witamina D juz zapisana dzisiaj.']);
-            $ml = 0;
+            if ($todayS['vitaminD']) sendJson(200, ['message' => 'Witamina D jest już dziś zapisana.']);
         }
-        $repo->append($type, $when, $ml);
-        sendJson(201, ['message' => 'Zapisano zdarzenie.']);
+        saveRows($repo, [[$type, $when, $type === 'ODCIAGANIE' ? pumpedMl() : 0]], 'Zapisano.');
     }
 
     if ($route === 'send-backup' && $method === 'POST') {
@@ -541,12 +584,12 @@ function handle_api(string $route, string $method, Repository $repo): void
     if ($route === 'import' && $method === 'POST') {
         $raw = file_get_contents('php://input'); if ($raw === false) $raw = '';
         if ($raw === '') sendJson(400, ['message' => 'Pusty plik importu.']);
-        if (strlen($raw) > 512 * 1024) sendJson(400, ['message' => 'Plik jest za duzy (limit 512 KB).']);
+        if (strlen($raw) > Config::IMPORT_MAX_BYTES) sendJson(400, ['message' => 'Plik jest za duży (limit ' . intdiv(Config::IMPORT_MAX_BYTES, 1048576) . ' MB).']);
         $result = $repo->importCsv($raw);
         if (!$result['ok']) sendJson(400, ['message' => 'Brak poprawnych wierszy do importu.']);
         $msg = $result['skipped'] > 0
-            ? "Zaimportowano {$result['imported']} wpisow. Pominieto {$result['skipped']} niepoprawnych."
-            : "Zaimportowano {$result['imported']} wpisow.";
+            ? "Zaimportowano {$result['imported']} wpisów. Pominięto {$result['skipped']} niepoprawnych."
+            : "Zaimportowano {$result['imported']} wpisów.";
         sendJson(200, ['message' => $msg]);
     }
 
@@ -555,7 +598,7 @@ function handle_api(string $route, string $method, Repository $repo): void
         $need = Config::uploadToken();
         if ($need !== '') {
             $got = $_SERVER['HTTP_X_UPLOAD_TOKEN'] ?? param('token', '') ?? '';
-            if (!hash_equals($need, (string)$got)) sendJson(403, ['message' => 'Brak lub bledny token uploadu.']);
+            if (!hash_equals($need, (string)$got)) sendJson(403, ['message' => 'Brak lub błędny token wysyłki.']);
         }
         // Zrodlo pliku: multipart (pole "file") LUB surowe cialo zadania (text/csv).
         $raw = '';
@@ -565,9 +608,9 @@ function handle_api(string $route, string $method, Repository $repo): void
             $raw = file_get_contents('php://input'); if ($raw === false) $raw = '';
         }
         if ($raw === '') sendJson(400, ['message' => 'Pusty plik.']);
-        if (strlen($raw) > 512 * 1024) sendJson(400, ['message' => 'Plik jest za duzy (limit 512 KB).']);
+        if (strlen($raw) > Config::IMPORT_MAX_BYTES) sendJson(400, ['message' => 'Plik jest za duży (limit ' . intdiv(Config::IMPORT_MAX_BYTES, 1048576) . ' MB).']);
         $result = $repo->replaceRawCsv($raw);
-        if (!$result['ok']) sendJson(400, ['message' => $result['message'] ?? 'Nie przyjeto pliku.']);
+        if (!$result['ok']) sendJson(400, ['message' => $result['message'] ?? 'Nie przyjęto pliku.']);
         sendJson(200, ['message' => $result['message'], 'backup' => $result['backup'], 'lines' => $result['lines']]);
     }
 

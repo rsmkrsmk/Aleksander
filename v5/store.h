@@ -24,6 +24,11 @@ enum EntryType : uint8_t {
   ET_OTHER
 };
 
+// Znaczniki wpisow snu (5.7.0): sen dopisany przez strone przy karmieniu to SZACUNEK, nie przycisk.
+constexpr uint8_t ES_AUTO = 1;       // „obudzil sie” 30 min przed karmieniem / „zasnal” 60 min po
+constexpr uint8_t ES_SKIP = 2;       // dawny SEN_STOP z chwili zapisu karmienia - pomijany
+constexpr int AUTO_WAKE_BEFORE_MIN = 30, AUTO_SLEEP_AFTER_MIN = 60, AUTO_MIN_SLEEP_MIN = 15;
+
 static inline bool etIsMilk(uint8_t t) { return t >= ET_MILK && t <= ET_MILK_MIXED; }
 
 struct Entry {        // 16 B
@@ -33,7 +38,7 @@ struct Entry {        // 16 B
   uint16_t ml;        // ml / gramy
   uint8_t type;       // EntryType
   uint8_t left, right;  // minuty piersi
-  uint8_t pad;
+  uint8_t flags;      // ES_* (tylko wpisy snu)
 };
 
 struct Store {
@@ -50,11 +55,14 @@ void civilFromDays(int z, int &y, int &m, int &d);
 
 // Szybka walidacja tresci CSV: naglowek "data,godzina,typ," i pelny ostatni wiersz.
 bool csvLooksValid(const uint8_t *buf, size_t len);
-uint32_t crc32Of(const uint8_t *buf, size_t len);
+uint32_t crc32Of(const uint8_t *buf, size_t len, uint32_t prev = 0);   // prev = CRC wczesniejszej czesci
 
 // Parsuje CSV do nowego Store (pamiec z alokatora storeAlloc). Zwraca nullptr przy bledzie.
 // Wymaga ustawionej strefy czasowej (TZ) — uzywa mktime.
 Store *storeParse(const uint8_t *buf, size_t len);
+// 5.7.0: to samo po pobraniu przyrostowym: wpisy `prev` (z pierwszych prevLen bajtow buf) + tylko nowe wiersze.
+Store *storeParseAppend(const Store *prev, const uint8_t *buf, size_t prevLen, size_t len);
+Store *storeClone(const Store *s);
 void storeFree(Store *s);
 
 // Alokator duzych blokow (na ESP32: PSRAM). Zdefiniowany w store.cpp.

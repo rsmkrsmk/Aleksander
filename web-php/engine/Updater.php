@@ -30,7 +30,7 @@ declare(strict_types=1);
 final class Updater
 {
     /** Wersja strony zapisana w tym pliku — porównywana z wersją na GitHubie. */
-    const VERSION = '5.10.0';
+    const VERSION = '5.11.0';
 
     const PREFIX = 'web-php/';
     const ALWAYS_SKIP = ['ui/paths.php', 'ui/.htaccess', 'ui/.user.ini', 'engine/.htaccess'];

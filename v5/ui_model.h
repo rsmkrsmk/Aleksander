@@ -40,6 +40,10 @@ struct UiCam {
   uint8_t wkRating[UI_CAM_WK];
   char cmp[120];                  // gotowa linia porownania tygodni
 };
+// Sen wg kamery z ostatnich nocy (/api/device „camSleep”, 5.7.0): od polozenia do konca nocy liczy sie tylko kamera.
+constexpr int CAM_SLEEP_NIGHTS = 16, CAM_SLEEP_SEGS = 10;
+struct CamSleepNight { int32_t placed, end; int32_t from[CAM_SLEEP_SEGS], to[CAM_SLEEP_SEGS]; uint8_t n; bool known; };
+struct CamSleep { int n = 0; CamSleepNight night[CAM_SLEEP_NIGHTS] = {}; };
 struct UiModel {
   bool night = false;
   bool wifiOk = false, storageOk = false, timeOk = false;
@@ -82,6 +86,7 @@ struct UiModel {
   bool wHas14 = false; int w14 = 0;
   // sen nocny: minuty (-1 brak), poczatek i koniec (min od polnocy)
   int nightMin[UI_NIGHTS] = {}; int nightFrom[UI_NIGHTS] = {}; int nightTo[UI_NIGHTS] = {}; char nightLabel[UI_NIGHTS][8] = {};
+  int sleepTodayEst = 0;          // ile z dzisiejszego snu to szacunek z karmien (min)
   int sleepTodayDay = 0, sleepTodayNight = 0, sleepNeedDay = 0, sleepNeedNight = 0;
   // kapiele: miesiac biezacy
   char bathMonth[24] = ""; int bathFirstDow = 0, bathDays = 30, bathToday = 1; uint32_t bathMask = 0;
@@ -95,5 +100,5 @@ struct UiModel {
 
 // Ekran DIAGNOSTYKA: gotowy tekst (budowany przez diag.cpp).
 struct UiDiag {
-  char text[1800] = "";
+  char text[2300] = "";
 };

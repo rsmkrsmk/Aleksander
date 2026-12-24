@@ -77,14 +77,14 @@ void diagSetLastBackupDay(int32_t d) { rtcBackupDay = d; }
 
 const char *diagResetReasonText() {
   switch (resetReason) {
-    case ESP_RST_POWERON: return "wlaczenie zasilania";
+    case ESP_RST_POWERON: return "włączenie zasilania";
     case ESP_RST_SW: return "restart programowy";
-    case ESP_RST_PANIC: return "blad (panic)";
-    case ESP_RST_INT_WDT: return "watchdog przerwan";
+    case ESP_RST_PANIC: return "błąd (panic)";
+    case ESP_RST_INT_WDT: return "watchdog przerwań";
     case ESP_RST_TASK_WDT: return "watchdog zadania";
     case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "spadek napiecia";
-    case ESP_RST_EXT: return "reset zewnetrzny";
+    case ESP_RST_BROWNOUT: return "spadek napięcia";
+    case ESP_RST_EXT: return "reset zewnętrzny";
     case ESP_RST_USB: return "USB";
     default: return "inny";
   }

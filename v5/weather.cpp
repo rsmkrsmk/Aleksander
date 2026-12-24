@@ -13,7 +13,7 @@
 
 RTC_NOINIT_ATTR static WeatherData rtcWeather;
 RTC_NOINIT_ATTR static uint32_t rtcWeatherMagic;
-constexpr uint32_t WEATHER_MAGIC = 0x57454135UL;
+constexpr uint32_t WEATHER_MAGIC = 0x57454137UL;   // zmiana ukladu WeatherData = nowa wartosc
 
 static SemaphoreHandle_t mtx = nullptr;
 static WeatherData cur;
@@ -33,6 +33,13 @@ WeatherData weatherSnapshot() {
   if (mtx && xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
     w = cur;
     xSemaphoreGive(mtx);
+  }
+  // 5.7.0: gdy serwis pogody nie odpowiada, po 2 h dane znikaja z ekranu (dawniej stara temperatura i ubior
+  // zostawaly bez konca, takze po restarcie z pamieci RTC). Bez poprawnego zegara liczy sie czas od pobrania.
+  if (w.valid) {
+    const bool old = timeOk() && w.at > 0 ? time(nullptr) - w.at > static_cast<time_t>(WEATHER_MAX_AGE_S)
+                                          : everOk && millis() - lastOkMs > WEATHER_MAX_AGE_S * 1000UL;
+    if (old) { w.valid = false; w.stale = true; }
   }
   return w;
 }
@@ -75,6 +82,7 @@ bool weatherFetch() {
     localtime_r(&now, &tn);
     WeatherData w;
     if (weatherParse(reinterpret_cast<const char *>(body.p), timeOk() ? tn.tm_hour : -1, w)) {
+      w.at = timeOk() ? now : 0;
       if (mtx && xSemaphoreTake(mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
         cur = w;
         xSemaphoreGive(mtx);

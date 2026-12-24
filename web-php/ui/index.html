@@ -8,9 +8,7 @@
 <title>Leśny Dziennik Aleksandra</title>
 <!-- B6: czcionki z własnego serwera (zmienne, podzbiór łaciński z polskimi znakami, licencja OFL w fonts/) -->
 <link rel="preload" href="fonts/manrope.woff" as="font" type="font/woff" crossorigin>
-<link rel="preload" href="fonts/sora.woff" as="font" type="font/woff" crossorigin>
 <style>
-@font-face{font-family:"Sora";src:url("fonts/sora.woff") format("woff");font-weight:100 800;font-style:normal;font-display:swap}
 @font-face{font-family:"Manrope";src:url("fonts/manrope.woff") format("woff");font-weight:200 800;font-style:normal;font-display:swap}
 </style>
 <style>
@@ -41,7 +39,7 @@
   --sh-3:0 22px 52px -16px rgba(15,40,28,.30);
   --sh-pop:0 20px 60px -18px rgba(10,50,35,.5);
   --r1:26px; --r2:20px; --r3:15px; --r4:11px;
-  --fd:"Sora",system-ui,sans-serif; --fu:"Manrope",system-ui,-apple-system,sans-serif;
+  --fd:Georgia,serif; --fu:"Manrope",system-ui,-apple-system,sans-serif;
   color-scheme:light;
 }
 /* ---------------- MOTYW: NOC ---------------- */
@@ -496,6 +494,10 @@ body.modal-open{overflow:hidden}
 .tl-edit:hover{background:var(--acc);color:#fff;border-color:var(--acc)} .tl-edit svg{width:15px;height:15px}
 .tl-sleepband{margin:5px 0 5px 74px;padding:9px 13px;border-radius:var(--r3);background:color-mix(in srgb,var(--sleep) 13%,transparent);border:1px dashed color-mix(in srgb,var(--sleep) 40%,transparent);font-size:.76rem;font-weight:700;color:var(--sleep);display:flex;align-items:center;gap:8px}
 .tl-sleepband svg{width:15px;height:15px;flex:none}
+/* 5.11.0: szacowany sen (dopisany przy karmieniu) — jaśniejszy, w paski; podpis źródła przy paśmie */
+.tl-sleepband .tl-src{margin-left:auto;font-style:normal;font-size:.68rem;font-weight:700;color:var(--muted);white-space:nowrap}
+.tl-sleepband.est{background:none}
+.db-sleep.est,.cminibar .s.est{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--sleep) 34%,transparent) 0 3px,transparent 3px 6px)}
 .empty{text-align:center;color:var(--muted);padding:24px;font-weight:600}
 .day-block{margin-bottom:20px}
 .day-block .dbh{display:flex;align-items:baseline;justify-content:space-between;margin:0 2px 12px}
@@ -1334,6 +1336,6 @@ svg .f{fill:currentColor;fill-opacity:.2}
   });
 })();
 </script>
-<script src="app.js?v=5.10.0"></script>
+<script src="app.js?v=5.11.0"></script>
 </body>
 </html>

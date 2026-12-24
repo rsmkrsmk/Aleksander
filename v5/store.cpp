@@ -46,13 +46,38 @@ bool csvLooksValid(const uint8_t *buf, size_t len) {
   return memcmp(buf, HDR, sizeof(HDR) - 1) == 0;
 }
 
-uint32_t crc32Of(const uint8_t *buf, size_t len) {
-  uint32_t c = 0xFFFFFFFFu;
-  for (size_t i = 0; i < len; ++i) {
-    c ^= buf[i];
-    for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+// CRC-32 (zlib) z tablica 256 pozycji: ok. 5 razy szybciej niz bit po bicie (5.7.0).
+uint32_t crc32Of(const uint8_t *buf, size_t len, uint32_t prev) {
+  static uint32_t tab[256];
+  static bool ready = false;
+  if (!ready) {
+    for (uint32_t i = 0; i < 256; ++i) {
+      uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+      tab[i] = c;
+    }
+    ready = true;
   }
+  uint32_t c = ~prev;
+  for (size_t i = 0; i < len; ++i) c = tab[(c ^ buf[i]) & 0xFF] ^ (c >> 8);
   return ~c;
+}
+
+// Czas lokalny -> epoka. mktime jest wolny, a wiersze ida dzien po dniu: polnoc kazdej daty liczymy raz
+// (doba ze zmiana czasu - dokladnie, przez mktime).
+static time_t localTime(int y, int mo, int d, int mod) {
+  struct tm t = {};
+  t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = mod / 60; t.tm_min = mod % 60; t.tm_isdst = -1;
+  return mktime(&t);
+}
+struct DayBase { int day = -1; time_t t0 = 0; bool plain = false; };
+static time_t epochOf(DayBase &b, int y, int mo, int d, int day, int mod) {
+  if (day != b.day) {
+    b.day = day;
+    b.t0 = localTime(y, mo, d, 0);
+    b.plain = localTime(y, mo, d + 1, 0) - b.t0 == 86400;
+  }
+  return b.plain ? b.t0 + static_cast<time_t>(mod) * 60 : localTime(y, mo, d, mod);
 }
 
 static bool digits(const char *s, int n) {
@@ -91,7 +116,7 @@ static long field(const char *s, const char *e) {
 }
 
 // Wiersz: RRRR-MM-DD,GG:MM,TYP,ML[,L,P]  (dodatkowe kolumny sa ignorowane)
-static bool parseLine(const char *s, const char *end, Entry &out) {
+static bool parseLine(const char *s, const char *end, Entry &out, DayBase &db) {
   if (end - s < 18) return false;
   if (!digits(s, 4) || s[4] != '-' || !digits(s + 5, 2) || s[7] != '-' || !digits(s + 8, 2) || s[10] != ',') return false;
   if (!digits(s + 11, 2) || s[13] != ':' || !digits(s + 14, 2) || s[16] != ',') return false;
@@ -116,45 +141,124 @@ static bool parseLine(const char *s, const char *end, Entry &out) {
   long l = nf > 2 ? field(f[2], fe[2]) : 0, r = nf > 3 ? field(f[3], fe[3]) : 0;
   out.left = static_cast<uint8_t>(l > 255 ? 255 : l);
   out.right = static_cast<uint8_t>(r > 255 ? 255 : r);
-  out.pad = 0;
+  out.flags = ((out.type == ET_SLEEP_START || out.type == ET_SLEEP_STOP) && ml == 1) ? ES_AUTO : 0;
   out.day = daysFromCivil(y, mo, d);
   out.mod = static_cast<uint16_t>(hh * 60 + mm);
-  struct tm t = {};
-  t.tm_year = y - 1900;
-  t.tm_mon = mo - 1;
-  t.tm_mday = d;
-  t.tm_hour = hh;
-  t.tm_min = mm;
-  t.tm_isdst = -1;
-  out.t = static_cast<int32_t>(mktime(&t));
+  out.t = static_cast<int32_t>(epochOf(db, y, mo, d, out.day, out.mod));
   return true;
 }
 
-Store *storeParse(const uint8_t *buf, size_t len) {
-  if (!buf || len == 0) return nullptr;
-  // Gorne oszacowanie liczby wierszy = liczba '\n' + 1.
-  size_t lines = 1;
-  for (size_t i = 0; i < len; ++i) if (buf[i] == '\n') ++lines;
+static const int32_t AUTO_GAP_S = (AUTO_WAKE_BEFORE_MIN + AUTO_SLEEP_AFTER_MIN) * 60;
+
+// Starsze szacunki (bez znacznika w kolumnie ml) po ukladzie wierszy w pliku: SEN_STOP i zaraz po nim
+// SEN_START dokladnie 90 min pozniej; SEN_STOP tuz przed ta para, po karmieniu, to dawna „pobudka teraz”.
+static void markByFileOrder(Entry *e, uint32_t from, uint32_t n) {
+  for (uint32_t i = from; i + 1 < n; ++i) {
+    if (e[i].type != ET_SLEEP_STOP || e[i + 1].type != ET_SLEEP_START || e[i + 1].t - e[i].t != AUTO_GAP_S) continue;
+    e[i].flags = e[i + 1].flags = ES_AUTO;
+    if (i >= from + 2 && e[i - 1].type == ET_SLEEP_STOP && !e[i - 1].flags && (e[i - 2].type == ET_FEED || etIsMilk(e[i - 2].type)))
+      e[i - 1].flags = ES_SKIP;
+  }
+}
+
+static bool byTime(const Entry &a, const Entry &b) { return a.t < b.t; }
+
+// Plik posortowany recznie: oba wpisy wypadaja 30 min przed i 60 min po tym samym karmieniu.
+static Entry *findSleep(Store *s, int32_t t, uint8_t type) {
+  Entry key = {};
+  key.t = t;
+  for (Entry *p = std::lower_bound(s->e, s->e + s->n, key, byTime); p < s->e + s->n && p->t == t; ++p)
+    if (p->type == type && !p->flags) return p;
+  return nullptr;
+}
+static void markByFeedTime(Store *s) {
+  bool any = false;
+  for (uint32_t i = 0; i < s->n && !any; ++i) any = (s->e[i].type == ET_SLEEP_START || s->e[i].type == ET_SLEEP_STOP) && !s->e[i].flags;
+  if (!any) return;
+  for (uint32_t i = 0; i < s->n; ++i) {
+    if (s->e[i].type != ET_FEED) continue;
+    Entry *a = findSleep(s, s->e[i].t - AUTO_WAKE_BEFORE_MIN * 60, ET_SLEEP_STOP);
+    Entry *b = a ? findSleep(s, s->e[i].t + AUTO_SLEEP_AFTER_MIN * 60, ET_SLEEP_START) : nullptr;
+    if (a && b) a->flags = b->flags = ES_AUTO;
+  }
+}
+
+static Store *storeAllocFor(size_t rows) {
   Store *s = static_cast<Store *>(storeAlloc(sizeof(Store)));
   if (!s) return nullptr;
   new (s) Store();
-  s->e = static_cast<Entry *>(storeAlloc(lines * sizeof(Entry)));
+  s->e = static_cast<Entry *>(storeAlloc((rows ? rows : 1) * sizeof(Entry)));
   if (!s->e) { storeFreeMem(s); return nullptr; }
+  return s;
+}
+
+static size_t countLines(const uint8_t *buf, size_t len) {   // gorne oszacowanie liczby wierszy
+  size_t lines = 1;
+  for (size_t i = 0; i < len; ++i) if (buf[i] == '\n') ++lines;
+  return lines;
+}
+
+static void parseRows(Store *s, const uint8_t *buf, size_t len) {
   const char *p = reinterpret_cast<const char *>(buf);
   const char *end = p + len;
+  DayBase db;
   while (p < end) {
     const char *nl = static_cast<const char *>(memchr(p, '\n', static_cast<size_t>(end - p)));
     const char *le = nl ? nl : end;
     const char *te = le;
     while (te > p && (te[-1] == '\r' || te[-1] == ' ')) --te;
     if (te > p && !(te - p >= 5 && memcmp(p, "data,", 5) == 0)) {
-      if (parseLine(p, te, s->e[s->n])) ++s->n;
+      if (parseLine(p, te, s->e[s->n], db)) ++s->n;
       else ++s->badLines;
     }
     p = nl ? nl + 1 : end;
   }
-  std::stable_sort(s->e, s->e + s->n, [](const Entry &a, const Entry &b) { return a.t < b.t; });
+}
+
+Store *storeParse(const uint8_t *buf, size_t len) {
+  if (!buf || len == 0) return nullptr;
+  Store *s = storeAllocFor(countLines(buf, len));
+  if (!s) return nullptr;
+  parseRows(s, buf, len);
+  markByFileOrder(s->e, 0, s->n);
+  std::stable_sort(s->e, s->e + s->n, byTime);
+  markByFeedTime(s);
   s->crc = crc32Of(buf, len);
+  return s;
+}
+
+Store *storeParseAppend(const Store *prev, const uint8_t *buf, size_t prevLen, size_t len) {
+  if (!prev || !buf || prevLen > len) return nullptr;
+  Store *s = storeAllocFor(prev->n + countLines(buf + prevLen, len - prevLen));
+  if (!s) return nullptr;
+  memcpy(s->e, prev->e, prev->n * sizeof(Entry));
+  s->n = prev->n;
+  s->badLines = prev->badLines;
+  parseRows(s, buf + prevLen, len - prevLen);
+  markByFileOrder(s->e, prev->n, s->n);
+  // nowe wiersze posortowane i wstawione na swoje miejsca: przy rownym czasie po starszych (jak w pliku)
+  std::stable_sort(s->e + prev->n, s->e + s->n, byTime);
+  for (uint32_t i = prev->n; i < s->n; ++i) {
+    const Entry x = s->e[i];
+    uint32_t k = i;
+    while (k > 0 && s->e[k - 1].t > x.t) --k;
+    if (k == i) continue;
+    memmove(s->e + k + 1, s->e + k, (i - k) * sizeof(Entry));
+    s->e[k] = x;
+  }
+  markByFeedTime(s);
+  s->crc = crc32Of(buf + prevLen, len - prevLen, prev->crc);
+  return s;
+}
+
+Store *storeClone(const Store *o) {
+  if (!o) return nullptr;
+  Store *s = storeAllocFor(o->n);
+  if (!s) return nullptr;
+  memcpy(s->e, o->e, o->n * sizeof(Entry));
+  s->n = o->n;
+  s->badLines = o->badLines;
+  s->crc = o->crc;
   return s;
 }
 

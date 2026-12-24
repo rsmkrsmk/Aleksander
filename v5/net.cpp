@@ -44,13 +44,13 @@ void PsBuf::swap(PsBuf &o) {
 // ------------------------------------------------------------------ Wi-Fi / czas
 const char *wifiStatusText() {
   switch (WiFi.status()) {
-    case WL_CONNECTED: return "polaczono";
+    case WL_CONNECTED: return "połączono";
     case WL_NO_SSID_AVAIL: return "nie znaleziono sieci";
-    case WL_CONNECT_FAILED: return "blad hasla/uwierzytelnienia";
-    case WL_CONNECTION_LOST: return "utracono polaczenie";
-    case WL_DISCONNECTED: return "rozlaczono";
+    case WL_CONNECT_FAILED: return "błąd hasła lub logowania";
+    case WL_CONNECTION_LOST: return "utracono połączenie";
+    case WL_DISCONNECTED: return "rozłączono";
     case WL_IDLE_STATUS: return "oczekiwanie";
-    case WL_NO_SHIELD: return "Wi-Fi nie wystartowalo";
+    case WL_NO_SHIELD: return "Wi-Fi nie wystartowało";
     default: return "nieznany";
   }
 }

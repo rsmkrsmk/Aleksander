@@ -161,7 +161,9 @@ Jeśli nadal zdarzają się podwójne przełączenia, zwiększ `TOUCH_RELEASE_HO
 
 ## Diagnostyka i rozwiązywanie problemów
 
-### Po wgraniu nowego firmware (v5.6.0): co sprawdzić
+### Po wgraniu nowego firmware (v5.7.0): co sprawdzić
+
+> **5.7.0 (24.12.2026)** — sen liczony jak na stronie 5.11.0: **noce z kamery przed przyciskami, przyciski przed szacunkiem** z karmień; szacunek oznaczony („Śpi od **ok.** 13:00”, „**~**12h 40m snu dziś”). Poprawki: powiadomienia Telegram nie milkną po 25 dniach pracy; pogoda starsza niż 2 h znika z ekranu („Serwis pogody nie odpowiada”); przelotny śnieg to „Śnieg”; ubiór: 1–5° bardzo zimno, od 0 do −4° lekki mróz, od −5 do −10° mróz, poniżej −10° odłóż spacer; butelka z mlekiem mieszanym pokazuje sumę; mediana wagi wprost z siatek WHO; opisy rozwoju z polskimi znakami. Szybciej: po zmianie czytane są tylko nowe wiersze, a ekran nie liczy wszystkiego dwa razy. Pełna kompilacja: 2,29 MB (13% flasha), RAM globalny 21%, bez błędów.
 
 > **5.6.0 (7.12.2026)** — **pobieranie przyrostowe danych**: po zmianie na hostingu urządzenie pobiera tylko nowe wiersze (kilkadziesiąt bajtów zamiast całego pliku, dziś ok. 120 KB, po roku ok. 400 KB). Cały plik — gdy wpis usunięto lub poprawiono, przy imporcie, po restarcie i dla pewności co 6 h. Wymaga strony 5.9.0 (`web-php/README.md` rozdział 18); ze starszą stroną działa jak dotąd. **Pierwsza wersja sprawdzona pełną kompilacją po 5.5.0** (rdzeń 3.3.12, lvgl 9.3.0, GFX 1.6.9, SensorLib 0.5.1: program 2,28 MB = 13% flasha, RAM globalny 19%, bez ostrzeżeń z kodu szkicu).
 
@@ -171,7 +173,7 @@ Otwórz monitor portu (115200). W logu startowym ma być, kolejno:
 
 | Linia w logu | Znaczenie |
 |---|---|
-| `Lesny Dziennik v5.6.0 — tylko wyswietlacz.` | wgrała się właściwa wersja |
+| `Lesny Dziennik v5.7.0 — tylko wyswietlacz.` | wgrała się właściwa wersja |
 | `LCD: poprawka licznika EOF aktywna (pole +296 B, blokada tak).` | **poprawka przesuwania obrazu działa** (sterownik ekranu znaleziony i zabezpieczony) |
 | `LCD: 2 FB w PSRAM, bounce 80 linii, wolny RAM wewn. … KB` | ekran wystartował |
 | `Wi-Fi (...): ... IP ..., ... dBm` | Wi-Fi połączone; sygnał słabszy niż ok. −75 dBm powoduje błędy sieci |
@@ -233,8 +235,15 @@ Zrzuty ekranów robi symulator LVGL (`tools/sim`, scenariusz `tools/sim5/scen_v5
 - **Wygląd raportów (strona 5.6.2):** PDF w motywie „Leśna bajka” — papierowe tło, zielona karta tytułowa ze wzgórzami, kremowe karty, nagłówki szeryfową kursywą z listkiem (`web-php/README.md` rozdział 15.2).
 - **Wysyłka raportów e-mailem (strona 5.7.0):** raport PDF sam wychodzi na ustalone adresy (np. w poniedziałki o 7:00 za poprzedni tydzień; także dzienny lub miesięczny). Adresy i harmonogram w pliku `panel-data/raporty-mail.cfg`, opcjonalnie cron w cPanel (`web-php/README.md` rozdział 16).
 - **Aktualizacja strony z GitHuba (strona 5.10.0):** przycisk w Statystykach → Diagnostyka pobiera tylko zmienione pliki strony i silnika, sprawdza je, robi kopię i pozwala cofnąć (`web-php/README.md` rozdział 19). Firmware nadal wgrywa się z Arduino IDE.
+- **Poprawki z przeglądu (strona 5.11.0, 24.12.2026):** sen z kamery przed szacunkami z karmień (z oznaczeniem źródła), pewny zapis bez podwójnych wpisów, butelki do 300 ml, prawdziwe pasmo WHO, codzienna kopia danych na serwerze, niedzielny mail w kilka sekund — `web-php/README.md` rozdział 20.
 - **Spostrzeżenia (strona 5.8.0):** „Co się zmieniło” (7 dni wobec 7 wcześniejszych, także w niedzielnym mailu), stałość pory zasypiania i pobudki, dokładny centyl wagi WHO, mleko z butelki w ml/kg na dobę (`web-php/README.md` rozdział 17).
 - Zmiany samej strony (wykresy, analiza) wymagają tylko aktualizacji plików na hostingu, bez wgrywania firmware. Firmware trzeba wgrać dopiero przy zmianach z folderu `v5/`.
+
+### Aktualizacja firmware do 5.7.0 (z 5.6.0)
+Najpierw zaktualizuj stronę do 5.11.0 (Diagnostyka → „Aktualizuj teraz”). Bez niej 5.7.0 też działa, tylko sen nie korzysta z kamery.
+1. Pobierz gałąź `v5` (GitHub → Code → Download ZIP) i z folderu `v5` podmień u siebie: `app.cpp`, `app_config.h`, `development_tips.h`, `diag.cpp`, `host_sync.cpp`, `host_sync.h`, `net.cpp`, `stats.cpp`, `stats.h`, `store.cpp`, `store.h`, `telegram.cpp`, `ui_model.h`, `ui_modern.h`, `weather.cpp`. **Nie ruszaj `secrets.h`.** Biblioteki bez zmian.
+2. Skompiluj i wgraj jak zwykle (nie trzeba czyścić flasha).
+3. W logu: `v5.7.0`. Po kilku minutach na tablicy opis rozwoju ma polskie znaki, a przy szacowanym śnie jest „Śpi od ok. …”.
 
 ### Aktualizacja firmware do 5.6.0 (z 5.5.x)
 Najpierw zaktualizuj stronę do 5.9.0 (`web-php/README.md`, rozdział 18) — wystarczą `panel-engine/api.php` i `panel-engine/CsvRepository.php`. Bez niej 5.6.0 działa jak 5.5.1 (zawsze cały plik).
@@ -277,6 +286,7 @@ Najpierw zaktualizuj stronę na hostingu (`web-php/README.md`, rozdział 4 i 14)
 | 5.2.0 | linia ostatniej nocy z kamery na karcie Sen (`camNight`) |
 | 5.3.0 | karta Sen: drugi widok „Noc z kamery” (`camDev`); wykres przyrostu wagi jak na hostingu (każdy tydzień, szacunki, norma) |
 | 5.5.1 | poprawka kompilacji `host_sync.cpp` |
+| 5.7.0 | sen: kamera > przycisk > szacunek (z oznaczeniem); Telegram po 25 dniach, wygasająca pogoda, śnieg przelotny, progi ubioru, suma mleka mieszanego, mediana WHO, polskie znaki w opisach; czytanie tylko nowych wierszy |
 | 5.6.0 | pobieranie przyrostowe CSV (tylko nowe wiersze; pełne po przepisaniu pliku, po restarcie i co 6 h); liczniki w logu |
 | 5.4.0 | koniec mrugania animacji (LVGL czeka, aż sterownik przełączy bufor: `on_frame_buf_complete` + `lv_display_set_flush_wait_cb`), liczniki obrazu w `l` i diagnostyce; krótsze przesuwanie stron i wzrost słupków; rewizja co 10/30/60 s zależnie od użycia i zwykłym HTTP (zapas HTTPS); `/api/device` zamiast `/api/status`; sumy dnia liczone tylko po zmianie danych albo minuty |
 | 5.4.1 | obsługa dotyku: jedno dotknięcie = jedno przełączenie (odporność na zaniki odczytu GT911 + odstęp między kliknięciami), patrz „Obsługa dotyku” |
@@ -285,5 +295,5 @@ Najpierw zaktualizuj stronę na hostingu (`web-php/README.md`, rozdział 4 i 14)
 
 Ważne uwagi z przeglądu (`ulepszenia19-10-26.md`):
 - API nie ma uwierzytelniania — hasła dla całego portalu zostaną dodane później jednym ruchem (P0),
-- auto-sen przy każdym karmieniu dopisuje zdarzenia w przyszłości (P1),
-- zapisy CSV mają wyścigi (P1).
+- ~~auto-sen przy każdym karmieniu dopisuje zdarzenia w przyszłości (P1)~~ — od strony 5.11.0 i firmware 5.7.0 to oznaczony szacunek, używany tylko tam, gdzie nie ma kamery ani przycisków,
+- ~~zapisy CSV mają wyścigi (P1)~~ — naprawione w stronie 5.5.0.

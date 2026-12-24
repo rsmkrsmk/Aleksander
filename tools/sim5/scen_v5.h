@@ -23,6 +23,16 @@ static void scenario_build(const char *sc) {
   WeatherData w; w.valid = true; w.tempNow = 11; w.feelsLike = 9; w.codeNow = 3; w.tempMinDay = 7; w.tempMaxDay = 12;
   for (int i = 0; i < 3; ++i) { w.next[i].has = true; w.next[i].hour = 18 + i; w.next[i].minute = 0; w.next[i].temp = 11 - i; }
   StatsInput in; in.store = s; in.now = getenv("NOW") ? atol(getenv("NOW")) : time(nullptr); in.timeOk = true; in.wifiOk = true; in.night = night; in.weather = &w;
+#ifdef SIM_CAM
+  static CamSleep cs;               // sen wg kamery z tej samej odpowiedzi /api/device (firmware 5.7.0)
+  if (getenv("CAMJSON")) {
+    FILE *cf = fopen(getenv("CAMJSON"), "rb"); std::vector<char> j; int ch;
+    while (cf && (ch = fgetc(cf)) != EOF) j.push_back((char)ch);
+    if (cf) fclose(cf);
+    j.push_back(0); parseCamSleep(j.data()); hostCamSleep(cs); in.cam = &cs;
+  }
+#endif
+  if (getenv("WT")) w.tempNow = atoi(getenv("WT"));
   SleepState sl;
   statsCompute(in, M, true, &sl);
   fprintf(stderr, "nap='%s' sleeping=%d lastWake=%ld\n", M.napLine, M.sleeping, (long)sl.lastWake);

@@ -23,6 +23,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 17. [Spostrzeżenia: zmiany tygodnia, zasypianie i pobudka, centyl wagi, ml/kg (5.8.0)](#17-spostrzeżenia-zmiany-tygodnia-zasypianie-i-pobudka-centyl-wagi-mlkg-580)
 18. [Optymalizacje 5.9.0 (7.12.2026)](#18-optymalizacje-590-7122026)
 19. [Aktualizacja strony z GitHuba (5.10.0)](#19-aktualizacja-strony-z-githuba-5100)
+20. [Poprawki 5.11.0 (24.12.2026)](#20-poprawki-5110-24122026)
 
 ---
 
@@ -85,6 +86,9 @@ Wszystko w katalogu danych (`panel-data/` na hostingu, `data/` w repo). Katalog 
 | `noce/noc_RRRR-MM-DD.json`, `noce/index.json` | noce z kamery i ich wskaźniki (rozdział 10); `noce/index_bad.json` — wadliwe pliki nocy (nie są czytane przy każdym zapytaniu, wracają same po poprawieniu pliku) |
 | `noce/analiza/RRRR-MM-DD.json` | pamięć podręczna analizy nocy; liczona od nowa sama, gdy zmieni się plik nocy, progi albo wpisy dziennika z tej doby (można bezpiecznie usunąć cały katalog) |
 | `noce/analiza/stats_<dni>.json` | pamięć wyniku `/api/sleep-stats` (od 3.11.2026): liczona od nowa po nowej nocy, zmianie dziennika albo następnego dnia |
+| `noce/analiza/sen.json` | (od 5.11.0) sen wg kamery z każdej nocy; liczony od nowa sam (można usunąć) |
+| `kopie/karmienia-RRRR-MM-DD.csv` | (od 5.11.0) codzienna kopia danych sprzed pierwszej zmiany dnia, 30 ostatnich |
+| `ostatnie-zapisy.json` | (od 5.11.0) identyfikatory zapisów z ostatnich minut — żeby podwójne dotknięcie nie dodało wpisu dwa razy (można usunąć) |
 | `cache/status.json` | odpowiedź `/api/status` sprzed najwyżej 15 s (można usunąć) |
 | `cache/device.json` | odpowiedź `/api/device` dla urządzenia (od 5.5.0): ważna do zmiany dziennika, nocy lub ustawień, najdłużej 1 h (można usunąć) |
 
@@ -123,7 +127,7 @@ Bez gita, przez **Menedżer plików** cPanel albo FTP. Pliki bierzesz z repo: Gi
 | Z repo | Na hosting |
 |---|---|
 | `web-php/ui/index.php`, `index.html`, `indexesp.html`, `app.js` | `/home/phpmapy1/public_html/` |
-| folder `web-php/ui/fonts/` (`sora.woff`, `manrope.woff`, licencje OFL; od 3.11.2026) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
+| folder `web-php/ui/fonts/` (`manrope.woff` i licencja OFL; `sora.woff` od 5.11.0 niepotrzebny) | `/home/phpmapy1/public_html/fonts/` (utwórz folder) |
 | `web-php/engine/*.php` (`api.php`, `Domain.php`, `config.php`, `SleepNights.php`, `SleepAnalysis.php`, `SleepStats.php`, `bootstrap.php`, `CsvRepository.php`, `MysqlRepository.php`, `Repository.php`, `development_tips.php`, od 5.6.0 także `Report.php` i `ReportPdf.php`, od 5.7.0 `ReportMailer.php` i `cron-raporty.php`, od 5.8.0 `Insights.php`) | `/home/phpmapy1/panel-engine/` |
 | folder `web-php/engine/lib/tfpdf/` (od 5.6.0: biblioteka PDF `tfpdf.php` i podfolder `font/unifont/` z `ttfonts.php`, `manrope-400.ttf`, `manrope-700.ttf`, od 5.6.2 `gelasio-italic.ttf` i `gelasio-bolditalic.ttf` oraz licencjami; `sora-600.ttf` z 5.6.0 nie jest już potrzebny) | `/home/phpmapy1/panel-engine/lib/tfpdf/` (utwórz foldery `lib`, `tfpdf`, `font`, `unifont`) |
 
@@ -169,8 +173,10 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /export.csv` i `GET /api/export.csv` | cały CSV; pobiera go urządzenie |
 | `GET /api/revision` | `{"rev":N,"stamp":"czas-rozmiar","count":-1,"updatedAt":…,"nrev":M}` (od 5.5.0). `rev` rośnie przy każdej zmianie danych przez stronę; `stamp` = czas modyfikacji i rozmiar pliku danych (zmienia się też przy podmianie pliku w cPanel); `nrev` = znacznik nocy z kamery i ustawień (zmienia się po nowej nocy z t620 albo zmianie ustawienia). Odpowiedź nie czyta już pliku CSV; `count` zostaje dla zgodności (zawsze −1) |
 | `GET /api/status` | stan do panelu (od 3.11.2026 z pamięcią 15 s w `panel-data/cache/status.json`; `night` z godzin nocy t620 z plików nocy, np. 20:30–06:00): wiek, statystyki dnia, sen (`czuwa`/`okno`/`przekroczone`/`spi`), ustawienia (`sleepTelegram`), `camNight` — skrót ostatniej zakończonej nocy z kamery (urządzenie pokazuje go na karcie Sen), `camDev` — płaski obiekt do widoku „Noc z kamery” na urządzeniu (firmware 5.3+): `night`, `rating` (1–4), `settleStatus`, `settleMin`, `placed`/`settled`/`sleepFrom`/`sleepTo` (HH:MM), `quietPct`, `longestBlock`, `wakeCount`, `cryCount` (−1 brak dźwięku), `strip` (23 znaki na pół godziny od 18:30: `-` brak danych, `o` poza łóżeczkiem, `0`–`9` ruch), `cry` (23 znaki `0`/`1`), `wk` (do 7 nocy `d.mm:zasypianie:spokój_h×10:ocena` rozdzielone `;`, zasypianie −1 brak, −2 sen aktywny), `cmp` (gotowa linia porównania 7 nocy z 7 wcześniejszymi) |
-| `GET /api/device` | lekka odpowiedź dla urządzenia (firmware 5.4+): tylko `sleepTelegram`, `camNight`, `camDev` (format jak w `/api/status`); od 5.5.0 z pamięcią w `cache/device.json` |
+| `GET /api/device` | lekka odpowiedź dla urządzenia (firmware 5.4+): tylko `sleepTelegram`, `camNight`, `camDev` (format jak w `/api/status`), od 5.11.0 `camSleep` (sen wg kamery z 16 nocy: `położenie,koniec,znana pobudka 0/1,od-do\|od-do;…` w minutach od 1970); od 5.5.0 z pamięcią w `cache/device.json` |
 | `GET /api/entries?date=RRRR-MM-DD` | wpisy z jednego dnia (każdy z `date`, `time`, `type`, `label`, `ml`, minutami piersi i `lineIndex`) |
+| `GET /api/sleep-sessions?days=60` | (od 5.11.0) gotowe sesje snu: `sessions` = `[od, do, źródło, minuty szacunku, trwa]` (czas w sekundach od 1970; źródło `k` kamera, `p` przycisk, `s` szacunek) — te same, co w statusie i raportach (rozdział 20.1) |
+| `GET /api/data-backups` | (od 5.11.0) codzienne kopie danych: `count`, `keep`, `first`, `last`, `bytes` |
 | `GET /api/weight-series` | `points` (ważenia), `weeks` (słupki przyrostu), `recent` (trend ~14 dni), `today` (dzień życia), `birthWeightG` |
 | `GET /api/bath-calendar` | kąpiele: kalendarz i podsumowanie |
 | `GET /api/report?range=day\|week\|month\|all&date=RRRR-MM-DD` | raport PDF do pobrania (od 5.6.0, rozdział 15); `date` wybiera dzień, tydzień pn–nd albo miesiąc, w którym leży; bez `date` — dziś; przy `all` data jest pomijana |
@@ -185,12 +191,12 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /api/report-mail` | (od 5.7.0) stan wysyłki e-mailem: `enabled`, `configured`, `recipients` (adresy z ukrytą częścią), `driver` (`mail`/`smtp`), `plans` (rodzaj, kiedy, `next`, `last`), `log` (5 ostatnich zdarzeń). Adresów nie da się tu zmienić |
 | `POST /api/report-mail-test` | (od 5.7.0) próbny raport z poprzedniego tygodnia na adresy z pliku, najwyżej raz na 10 min; `400` z opisem przy błędzie |
 | `GET /api/report-info?range=…&date=…` | krótki opis tego samego okresu dla zakładki Raporty: `subtitle` (np. „14–20 września 2026”), `from`, `to`, `days`, `entries`, `partial` (okres w toku), `file` (nazwa pliku PDF) |
-| `POST /api/entry` | nowe karmienie (`type`, `when`, `ml`, piersi) |
+| `POST /api/entry` | nowe karmienie (`type`, `when`, `ml`, piersi); od 5.11.0 opcjonalnie `key` (powtórzony zapis z tym samym kluczem jest pomijany), `500` gdy zapis się nie udał |
 | `POST /api/update-feeding` | edycja karmienia (`feedLine`, `when`, mleko) |
 | `POST /api/delete-entry` | usunięcie wpisu: `line` (numer wiersza) oraz od 5.5.0 `date`, `time`, `type` — wiersz jest usuwany tylko, gdy się zgadza, inaczej `409` „Lista wpisów zmieniła się…”; `withMilk=1` przy karmieniu usuwa też mleko z tą samą datą i godziną. Bez `date/time/type` działa jak dawniej (bez sprawdzania) |
 | `POST /api/event` | zdarzenia: `PIELUCHA_MOKRA`, `PIELUCHA_BRUDNA`, `WITAMINA_D`, `ODCIAGANIE`, `WAGA` (gramy w `ml`), `SEN_START`, `SEN_STOP`, `KAPIEL`; opcjonalnie `when` (nie w przyszłości) |
 | `POST /api/setting` | ustawienie `sleepTelegram` (`key`, `value`) |
-| `POST /api/import` | import CSV z panelu (surowe body, limit 512 KB) |
+| `POST /api/import` | import CSV z panelu (surowe body, limit 5 MB od 5.11.0) |
 | `POST /api/upload-data` | podmiana całego CSV z kopią zapasową (rozdział 8) |
 | `POST /api/send-backup` | w tej kopii: zawsze błąd (Telegram obsługuje urządzenie) |
 | `POST /api/sleep-night` | odbiór nocy z kamery (rozdział 10) |
@@ -205,7 +211,7 @@ CORS jest domyślnie wyłączony (API działa same-origin). Gdy urządzenia będ
 Strona **najpierw robi kopię** dotychczasowych danych pod nazwą `RRRR-MM-DD-GG-MM-SS.bakap` (w katalogu danych), a potem **podmienia** dane. Plik jest walidowany: musi mieć nagłówek `data,godzina,typ,ml,piers_lewa_min,piers_prawa_min` i co najmniej jeden poprawny wiersz; niepoprawne wiersze są pomijane.
 
 - **Ciało żądania:** **multipart/form-data** z polem `file` (**zalecane**, przechodzi przez firewall) albo surowy CSV (`Content-Type: text/csv`; hosting potrafi to blokować kodem 403).
-- **Limit:** 512 KB.
+- **Limit:** 5 MB (od 5.11.0; wcześniej 512 KB).
 - **Token (opcjonalny):** zmienna środowiskowa `UPLOAD_TOKEN=sekret` na serwerze; wtedy żądanie musi podać go w nagłówku `X-Upload-Token` albo w `?token=`. Gdy pusty, endpoint jest otwarty.
 - **Odpowiedź:** `200` `{"message":"…","backup":"RRRR-MM-DD-GG-MM-SS.bakap","lines":N}`; błędy `400` (pusty, za duży, niepoprawny), `403` (zły token).
 
@@ -349,7 +355,7 @@ Lokalnie dane (`data/karmienia.csv`) są osobnym zbiorem, nie synchronizują si�
 - Wyjątek opcjonalny: `UPLOAD_TOKEN` dla `upload-data` (rozdział 8).
 - Dane i silnik leżą poza katalogiem publicznym; `data/` ma `.htaccess` z całkowitym zakazem dostępu.
 - Pominięte funkcje sprzętowe (Telegram, pogoda, watchdog, mDNS) obsługuje urządzenie, nie strona.
-- Znane uwagi z przeglądu kodu: `ulepszenia19-10-26.md` i `ulepszenia-17-11-26.md` (projekt). Wyścigi zapisu CSV naprawione w 5.5.0 (rozdział 14). Nadal otwarte: auto-sen przy karmieniu z WWW dopisuje `SEN_START` na +60 min (wpis z przyszłości; od 5.5.0 strona i urządzenie go pomijają, dopóki ta godzina nie nadejdzie).
+- Znane uwagi z przeglądu kodu: `ulepszenia19-10-26.md` i `ulepszenia-17-11-26.md` (projekt). Wyścigi zapisu CSV naprawione w 5.5.0 (rozdział 14). Auto-sen przy karmieniu (`SEN_START` na +60 min) jest od 5.11.0 oznaczonym szacunkiem o najniższym priorytecie (rozdział 20.1); wpis z przyszłości jest pomijany, dopóki ta godzina nie nadejdzie.
 
 ## 14. Zmiany 5.5.0 — poprawki z przeglądu kodu (17.11.2026)
 
@@ -433,6 +439,7 @@ Gdy analiza nocy z kamery rzuciła wyjątek, `/api/device` zwracał `camDev: nul
 | Wszystkie wpisy | każdy wpis: godzina, rodzaj (kolorowa kropka), szczegóły (minuty piersi, ml i rodzaj mleka, mokra/brudna, długość snu przy „Obudził się”, waga ze zmianą) | to samo w dwóch kolumnach, pogrupowane po dniach z liczbą wpisów |
 
 **Jak liczone** (tak samo jak na stronie i urządzeniu):
+- **Od 5.11.0** źródłem snu jest najpierw kamera, potem przyciski, na końcu szacunek z karmień (rozdział 20.1); dalej jest opisana część z wpisów.
 - Sen: pary „Zasnął” → „Obudził się” posortowane po czasie; sesje od 1 min do 14 h (`SLEEP_MAX_SESSION_MIN`), dłuższe i bez pary są pomijane. Minuty dzielone na noc (21:00–7:00) i dzień według godziny i przypisywane do dnia kalendarzowego (noc przechodzi przez dwa dni). Drzemka = sen zaczęty w dzień.
 - Posiłek: karmienie albo butelka; karmienie i butelka w odstępie do 10 min to jeden posiłek. Przerwa = czas między kolejnymi posiłkami (przerwy ponad 24 h to luki w zapisie i są pomijane). Pierwsza przerwa dnia liczy się od ostatniego posiłku dnia poprzedniego.
 - Średnie na dzień liczone są tylko z dni, w których są jakiekolwiek wpisy (dzień bez wpisów to zwykle brak zapisu).
@@ -701,3 +708,66 @@ pomin    = ""                        ; np. "engine/config.php" — gdy ten plik 
 - Sprawdzenie: Diagnostyka → „Aktualizacja strony” ma pokazać **aktualna** (wersja 5.10.0).
 
 Sprawdzone lokalnie w układzie hostingu (public_html / panel-engine / panel-data) z prawdziwym GitHubem: wykrycie 4 różnych plików, pobranie i podmiana z kopią, cofnięcie (pliki identyczne co do bajtu z wcześniejszymi), sprawdzenie listy w 1,2 s.
+
+---
+
+## 20. Poprawki 5.11.0 (24.12.2026)
+
+Zmiany z przeglądu kodu z 24.12.2026 (dokument `ulepszenia-24-12-26.md` w projekcie; numery punktów w nawiasach). Format pliku danych się nie zmienił, starszy firmware działa bez zmian.
+
+### 20.1. Skąd bierze się sen (32)
+Jedna funkcja `Domain::sleepSessions` liczy sen dla statusu, statystyk, raportów, maila, spostrzeżeń i wykresów. Trzy źródła, od najpewniejszego:
+
+| Źródło | Co to jest |
+|---|---|
+| **kamera** | pełna noc z kamery z rozpoznanym położeniem: od zaśnięcia do porannego wyjęcia z łóżeczka, bez czasu poza łóżeczkiem i bez wybudzeń ≥ 10 min (`SleepStats::cameraSleep`, pamięć w `noce/analiza/sen.json`) |
+| **przycisk** | „Zasnął” / „Obudził się” |
+| **szacunek** | wpisy dopisywane przy każdym karmieniu: pobudka 30 min przed, sen 60 min po |
+
+- Od położenia do łóżeczka do końca nocy liczy się **tylko kamera**. Kamera pracuje do 6:00: jeśli dziecko wtedy jeszcze leży, dalszy sen jest z przycisków albo z szacunku.
+- Bez kamery przycisk ma pierwszeństwo przed szacunkiem: szacowane „zasnął” nie przerywa trwającego snu, a karmienie wpisane wstecz nie kończy snu, który trwa.
+- Szacunek krótszy niż 15 min (karmienia blisko siebie) nie jest liczony. Noc z kamery nie jest drzemką.
+- **Oznaczenia:** pasek snu z szacunku jest w paski, a przy paśmie na osi dnia jest podpis „kamera” albo „szacunek”; na stronie Sen jest wiersz „W tym szacunek z karmień”; w raporcie PDF są udziały źródeł, kolumna „Źródło” i jaśniejszy pasek; w mailu procent szacunku; na liście wpisów dopisek „(szacunek)”.
+- **W pliku** nowe szacowane wpisy mają `1` w kolumnie `ml` (`SEN_STOP,1`). Starsze są rozpoznawane po układzie: `SEN_STOP`, a zaraz po nim `SEN_START` dokładnie 90 min później. Dawny dodatkowy `SEN_STOP` z chwili zapisu karmienia nie jest już dopisywany, a stare są pomijane w obliczeniach.
+- Zmiana godziny karmienia przesuwa jego szacunek, usunięcie karmienia go usuwa.
+- W analizie nocy szacunek nie „potwierdza” już położenia wykrytego przez kamerę (`TUNE_VERSION` 3 — wszystkie noce przeliczą się same przy pierwszym wejściu na stronę Sen).
+
+### 20.2. Zapis danych
+- **(4)** „Zapisano” pojawia się tylko, gdy wpis naprawdę jest w pliku. Przy braku miejsca plik wraca do poprzedniej długości (bez urwanego wiersza), a strona pokazuje „Nie zapisano…”.
+- **(5)** Podwójne dotknięcie nie dodaje drugiego wpisu: przycisk jest zablokowany do odpowiedzi serwera, a serwer pomija powtórzony zapis (`key` z formularza pamiętany 10 min, identyczna treść 5 s; plik `ostatnie-zapisy.json`).
+- **(6)** Butelka i odciąganie do **300 ml**. Wartość spoza zakresu to błąd z komunikatem, a nie ciche przycięcie.
+- **(7)** Plik bez końca ostatniej linii jest uzupełniany przy następnym zapisie; urządzenie też dostaje go z poprawnym końcem.
+- **(8)** Karmienie, mleko i sen to jeden zapis (wszystko albo nic) i jedna zmiana rewizji.
+- **(26)** Import i wgranie pliku do **5 MB** (wcześniej 512 KB). Obowiązuje też limit PHP hostingu (`upload_max_filesize`, `post_max_size`).
+- **(30)** Przed pierwszą zmianą każdego dnia powstaje kopia `panel-data/kopie/karmienia-RRRR-MM-DD.csv` (stan z końca poprzednich dni). Zostaje 30 ostatnich. Liczbę i datę ostatniej widać w Diagnostyce. Przywrócenie: pobierz plik przez cPanel i wgraj go na stronie przyciskiem „wgraj CSV”.
+
+### 20.3. Co pokazuje strona
+- **(3)** Edycja karmienia ze Statystyk zostawia je w jego dniu.
+- **(9)** Pasmo wagi to 3.–97. centyl WHO bez skalowania wagą urodzeniową — zgodne z wykresem centyli. Wcześniej dolna granica była o ok. 7% za nisko.
+- **(10)** Automatyczny motyw dzień/noc działa zawsze, dopóki ktoś nie przełączy go ręcznie. Dotychczasowe zapamiętane ustawienie jest kasowane — kto chce stały motyw, przełącza go raz.
+- **(12)** Sen przez północ jest w paskach obu dni. **(13)** Wpisy dnia są ułożone po godzinie.
+- **(14)** Mleko mieszane 60 + 70 ml to „ostatnia butelka” 130 ml, a w raportach jedna butelka, nie dwie.
+- **(15)** Szybkie przełączanie zakładek nie dubluje wykresów. **(16)** Po zapisie historia i sen są od razu aktualne.
+- **(17)** Kafelek „drzemki” nie liczy nocy, waga dnia to ostatnie ważenie po godzinie, 601 opisów rozwoju i komunikaty mają polskie znaki.
+
+### 20.4. Szybkość (pomiar na 500 dniach i 120 nocach)
+| Co | Było | Jest |
+|---|---|---|
+| (24) pakiet niedzielny: 3 pliki PDF | ok. 47 s | 3,1 s |
+| (27) statystyki nocy po nowym wpisie | 1,7–1,9 s | 0,15 s |
+| `/api/status` po nowym wpisie | 0,3 s | 0,1 s |
+
+- **(25)** Próba wysyłki maila jest zapisywana przed startem: przerwana przez serwer powtarza się po 30 min i najwyżej 6 razy.
+- **(28)** Dziennik pobiera dni jednym zapytaniem; strona Waga pyta serwer tylko po zmianie danych.
+- **(29)** Czcionka Sora usunięta (plik `public_html/fonts/sora.woff` można skasować).
+
+### 20.5. Nowe adresy API
+`GET /api/sleep-sessions`, `GET /api/data-backups`, pole `camSleep` w `/api/device` (opis w rozdziale 7).
+
+### 20.6. Wdrożenie
+1. Na stronie: **Statystyki → Podsumowanie → Diagnostyka → „Aktualizacja strony” → Aktualizuj teraz**. Jeśli na hostingu jest wersja starsza niż 5.10.0, wgraj pliki przez cPanel (rozdział 4): cały `web-php/engine/*.php` i `ui/index.html`, `ui/indexesp.html`, `ui/app.js`.
+2. Sprawdź: Diagnostyka pokazuje wersję **5.11.0**, a „Kopie danych na serwerze” — po pierwszym zapisie — „1 (z 30)”.
+3. Potem firmware 5.7.0 (`README.md`, „Aktualizacja firmware do 5.7.0”). Kolejność jest ważna tylko dla snu z kamery na urządzeniu.
+4. Gdyby coś było nie tak: „Cofnij aktualizację z …” w tym samym miejscu. Dane się nie zmieniają.
+
+Sprawdzone na kopii w układzie hostingu: na danych bez kamery i przycisków wszystkie liczby takie same jak w 5.10.0 (poza opisanymi wyżej zmianami); zapis przy pełnym dysku (879 nieudanych prób, 0 urwanych wierszy); sen na stronie i w urządzeniu zgodny w 920 porównaniach (`tools/sim5/sen_porownanie.py`). Nie sprawdzono na prawdziwym hostingu.

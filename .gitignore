@@ -11,3 +11,9 @@ build/
 raporty-mail.cfg
 raporty-mail.json
 raporty-mail.lock
+
+# Codzienne kopie i pamięć zapisów (5.11.0) — tylko na hostingu
+web-php/data/kopie/
+ostatnie-zapisy.json
+karmienia.csv.lock
+karmienia.rev

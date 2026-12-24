@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define FW_VERSION "5.6.0"
+#define FW_VERSION "5.7.0"
 
 // ------------------------------- Dziecko ------------------------------------
 constexpr int BIRTH_DAY = 8;
@@ -53,6 +53,7 @@ constexpr float WEATHER_LAT = 50.3274f;
 constexpr float WEATHER_LON = 19.1285f;
 constexpr uint32_t WEATHER_REFRESH_MS = 20UL * 60UL * 1000UL;
 constexpr uint32_t WEATHER_RETRY_MS = 60000UL;
+constexpr uint32_t WEATHER_MAX_AGE_S = 2UL * 3600UL;   // starszych danych nie pokazujemy (temperatura, ubior)
 constexpr uint32_t WEATHER_START_DELAY_MS = 8000UL;
 
 // ------------------------------- Ekran / zachowanie -------------------------

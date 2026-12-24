@@ -22,6 +22,8 @@ bool hostSleepTelegramEnabled();             // ustawienie z panelu WWW (/api/st
 bool hostCamNight(char *line, size_t n, uint8_t *rating);
 // Pelny skrot nocy do widoku "Noc z kamery" (obiekt "camDev"); out.ok = false gdy brak.
 void hostCamDev(UiCam &out);
+// 5.7.0: sen wg kamery z ostatnich 16 nocy ("camSleep" w /api/device, strona 5.11.0+); out.n = 0 gdy brak.
+void hostCamSleep(CamSleep &out);
 
 struct HostDiag {
   long revLocal, revRemote;

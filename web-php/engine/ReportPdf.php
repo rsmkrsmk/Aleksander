@@ -212,6 +212,7 @@ final class ReportPdf extends tFPDF
     }
     function Footer()
     {
+        if ($this->closed) return;
         // łagodne wzgórza na dole każdej strony
         $this->hills(0, $this->h - 12, $this->w, 13, 'sage1', 'sage2');
         $this->SetY(-17.2);
@@ -465,8 +466,12 @@ final class ReportPdf extends tFPDF
         foreach ($d['sessions'] as $s) {
             if ($s['stop'] <= $dayStart || $s['start'] >= $dayEnd) continue;
             $a = $X($s['start']); $b = $X($s['stop']);
-            $this->col($s['open'] ? 'sleepL' : 'sleep', 'fill');
-            $this->RoundRect($a, $y0 + 1.3, max(0.9, $b - $a), $lh - 2.6, 1.6);
+            // 5.11.0: jasny pasek = szacunek (dopisany przy karmieniu), ciemny = kamera albo przycisk
+            $e0 = $s['est'] > 0 ? ($s['est'] >= $s['min'] ? $a : $X(max($s['start'], $s['stop'] - $s['est'] * 60))) : $b;
+            $this->col('sleepL', 'fill');
+            if ($s['est'] > 0) $this->RoundRect($a, $y0 + 1.3, max(0.9, $b - $a), $lh - 2.6, 1.6);
+            $this->col('sleep', 'fill');
+            if ($e0 > $a) $this->RoundRect($a, $y0 + 1.3, max(0.9, $e0 - $a), $lh - 2.6, 1.6);
         }
         // zdarzenia
         foreach ($d['log'] as $e) {
@@ -490,7 +495,7 @@ final class ReportPdf extends tFPDF
         }
         // legenda
         $this->SetXY(18, $y0 + $ch + 6.2); $this->font('Serif', 7.6, 'I'); $this->col('muted');
-        $this->Cell($this->W - 8, 4, 'Fioletowe tło: pora nocna 21:00–7:00 · jasny fiolet: sen trwający w chwili tworzenia raportu · pieluchy: zielona mokra, brązowa brudna', 0, 0, 'C');
+        $this->Cell($this->W - 8, 4, 'Fioletowe tło: pora nocna 21:00–7:00 · jasny fiolet: szacunek z karmień · pieluchy: zielona mokra, brązowa brudna', 0, 0, 'C');
         $this->SetY($y + $h + 3.5);
     }
 
@@ -549,8 +554,8 @@ final class ReportPdf extends tFPDF
 
     /* ------------------------------ treść ---------------------------------- */
     /* -------------- seria raportów (5.6.1): zestawienie + raport każdego okresu -------------- */
-    /** $s z Report::series(); $pages — strony początkowe okresów z poprzedniego przebiegu (spis). Zwraca strony początkowe. */
-    public function renderSeries(array $s, array $pages): array
+    /** Strona tytułowa serii ze spisem; $pages — strony początkowe okresów (puste przy pierwszym rysowaniu). */
+    private function seriesIndex(array $s, array $pages): void
     {
         $this->d = $s;
         $this->bare = true; $this->AddPage(); $this->bare = false;
@@ -583,13 +588,27 @@ final class ReportPdf extends tFPDF
                 $id = $this->AddLink(); $this->SetLink($id, 0, $pages[$ri]);
                 $this->Link(14, $y, $this->W, $rh, $id);
             });
-        $start = [];
+    }
+
+    /** Raport wielu okresów: spis, a po nim raport za raportem. Spis zajmuje tyle samo stron z numerami i bez nich. */
+    public function renderSeries(array $s): void
+    {
+        $this->seriesIndex($s, []);
+        $k = $this->PageNo(); $start = [];
         foreach ($s['periods'] as $i => $d) {
             $start[$i] = $this->PageNo() + 1;
             $this->render($d);
         }
-        return $start;
+        // stopka ostatniej strony, potem spis od nowa na stronach 1..k (z numerami i odnośnikami)
+        $this->InFooter = true; $this->Footer(); $this->InFooter = false;
+        $last = $this->page; $this->page = 0;
+        $this->seriesIndex($s, $start);
+        if ($this->page !== $k) throw new RuntimeException('spis raportów zmienił długość');
+        $this->InFooter = true; $this->Footer(); $this->InFooter = false;
+        $this->page = $last; $this->closed = true;
+        $this->d = $s;
     }
+    private bool $closed = false;      // stopka ostatniej strony jest już narysowana
 
     public function render(?array $one = null): void
     {
@@ -606,7 +625,7 @@ final class ReportPdf extends tFPDF
             ['Karmienia', (string)$t['feeds'], $multi ? 'śr. ' . $avgS($t['avg']['feeds']) . ' na dzień' : 'pierś L ' . $t['breastL'] . ' · P ' . $t['breastR'] . ' min', 'feed'],
             ['Butelki', Report::fmtNum($t['milkMl']) . ' ml', $multi ? 'śr. ' . Report::fmtNum($t['avg']['milkMl']) . ' ml na dzień' : Report::plural($t['bottles'], 'butelka', 'butelki', 'butelek') . ($t['bottles'] ? ' · śr. ' . $t['avgBottle'] . ' ml' : ''), 'milk'],
             ['Pieluchy', (string)($t['wet'] + $t['dirty']), 'mokre ' . $t['wet'] . ' · brudne ' . $t['dirty'], 'diaper'],
-            ['Sen', $multi ? Report::fmtH((int)round($t['avg']['sleep'])) . ' h' : $fm($sleepTot), $multi ? 'średnio na dzień' : 'noc ' . Report::fmtH($t['sleepNight']) . ' · dzień ' . Report::fmtH($t['sleepDay']), 'sleep'],
+            ['Sen', $multi ? Report::fmtH((int)round($t['avg']['sleep'])) . ' h' : $fm($sleepTot), $multi ? 'średnio na dzień' . ($sleepTot && $t['sleepEst'] ? ', szacunek ' . round($t['sleepEst'] / $sleepTot * 100) . '%' : '') : 'noc ' . Report::fmtH($t['sleepNight']) . ' · dzień ' . Report::fmtH($t['sleepDay']), 'sleep'],
             ['Drzemki', $multi ? $avgS($t['avg']['naps']) : (string)$t['naps'], ($multi ? 'na dzień · ' : '') . 'zalecane ok. ' . $d['napTarget'], 'sleep'],
             ['Średnia przerwa', $t['gapAvg'] !== null ? Report::fmtH($t['gapAvg']) . ' h' : '—', $t['gapMax'] ? 'najdłuższa ' . Report::fmtH($t['gapMax']['min']) . ' h' : 'brak przerw do policzenia', 'feed'],
             ['Posiłki nocą', (string)$t['nightMeals'], 'z ' . $t['meals'] . ' (21–7)', 'sleep'],
@@ -665,7 +684,7 @@ final class ReportPdf extends tFPDF
         }
 
         // --- sen ---
-        $this->section('Sen', 'z wpisów „Zasnął” / „Obudził się”');
+        $this->section('Sen', $sleepTot ? 'źródło: ' . Report::sleepSourceText($t) : '');
         $need = $d['sleepNeed'];
         $s = [
             ['Sen łącznie', $fm($sleepTot) . ($multi ? ' · śr. ' . Report::fmtH((int)round($t['avg']['sleep'])) . ' h / dzień' : '')],
@@ -694,9 +713,9 @@ final class ReportPdf extends tFPDF
                 if ($st !== $d['from'] && $sp !== $d['from']) continue;
                 $rows[] = [($st !== $d['from'] ? Report::fmtDateShort($st) . ' ' : '') . date('H:i', $x['start']),
                            $x['open'] ? 'trwa' : (($sp !== $d['from'] ? Report::fmtDateShort($sp) . ' ' : '') . date('H:i', $x['stop'])),
-                           $fm($x['min']), $x['night'] ? 'noc' : 'drzemka'];
+                           $fm($x['min']), $x['night'] ? 'noc' : 'drzemka', $x['src'] . ($x['src'] === 'kamera' && $x['est'] ? ' do 6:00, dalej szacunek' : '')];
             }
-            if ($rows) { $this->Ln(1); $this->table([['Zasnął', 30, 'L'], ['Obudził się', 30, 'L'], ['Czas', 30, 'L'], ['Pora', 30, 'L']], $rows, 4.8, 7.6); }
+            if ($rows) { $this->Ln(1); $this->table([['Zasnął', 30, 'L'], ['Obudził się', 30, 'L'], ['Czas', 30, 'L'], ['Pora', 20, 'L'], ['Źródło', 40, 'L']], $rows, 4.8, 7.6); }
         }
 
         // --- tabele okresów ---

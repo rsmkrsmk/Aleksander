@@ -371,7 +371,7 @@ static UiWx ui_wx_kind(int c) {
   if (c == 3) return UW_CLOUD;
   if (c == 45 || c == 48) return UW_FOG;
   if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return UW_RAIN;
-  if (c >= 71 && c <= 77) return UW_SNOW;
+  if ((c >= 71 && c <= 77) || c == 85 || c == 86) return UW_SNOW;   // 85/86 = przelotny snieg
   if (c >= 95) return UW_STORM;
   return UW_CLOUD;
 }
@@ -790,7 +790,8 @@ static void ui_build_today(const UiModel &m, bool anim) {
   ui_tile(p, 14, 184, 220, 72, &ic_feed_m_fill, &ic_feed_m_line, P.feed, b, "karmień dziś");
   snprintf(b, sizeof b, "%d ml", m.todayMl);
   ui_tile(p, 246, 184, 220, 72, &ic_bottle_m_fill, &ic_bottle_m_line, P.milk, b, "mleka dziś");
-  char hb[16]; ui_fmt_hm(hb, sizeof hb, m.sleepTodayDay + m.sleepTodayNight);
+  char hb[20] = "~"; const int est = m.sleepTodayEst > 0;   // „~” = czesc snu to szacunek z karmien
+  ui_fmt_hm(hb + est, sizeof hb - 1, m.sleepTodayDay + m.sleepTodayNight);
   ui_tile(p, 14, 268, 220, 72, &ic_moon_m_fill, &ic_moon_m_line, P.sleep, hb, "snu dziś");
   snprintf(b, sizeof b, "%d", m.todayDiapers);
   ui_tile(p, 246, 268, 220, 72, &ic_diaper_m_fill, &ic_diaper_m_line, P.bath, b, "pieluch dziś");
@@ -881,23 +882,14 @@ static void ui_build_gaps(const UiModel &m, bool anim) {
 }
 
 // ----------------------------- STRONA 3: WAGA ---------------------------------
-// Tablice WHO (chlopcy/dziewczeta usrednione jak na stronie WWW): percentyl 3, mediana, percentyl 97 [kg], co miesiac.
-static const float UI_WHO_P3[22]  = {2.5f,3.4f,4.4f,5.1f,5.6f,6.1f,6.4f,6.7f,6.9f,7.1f,7.4f,7.6f,7.7f,7.9f,8.1f,8.3f,8.4f,8.6f,8.8f,8.9f,9.1f,9.2f};
-static const float UI_WHO_MED[22] = {3.3f,4.5f,5.6f,6.4f,7.0f,7.5f,7.9f,8.3f,8.6f,8.9f,9.2f,9.4f,9.6f,9.9f,10.1f,10.3f,10.5f,10.7f,10.9f,11.1f,11.3f,11.5f};
-static const float UI_WHO_P97[22] = {4.3f,5.7f,7.0f,7.9f,8.6f,9.2f,9.7f,10.2f,10.5f,10.9f,11.2f,11.5f,11.8f,12.1f,12.4f,12.7f,12.9f,13.2f,13.5f,13.7f,14.0f,14.3f};
-static float ui_who_interp(const float *tab, int day) {
-  const float mo = day / 30.4375f;
-  if (mo <= 0) return tab[0];
-  if (mo >= 21) return tab[21];
-  const int i = (int)mo; const float f = mo - i;
-  return tab[i] + (tab[i + 1] - tab[i]) * f;
-}
-// Pasmo oczekiwanej wagi [g] skalowane do wagi urodzeniowej (jak expectedWeightBand na WWW).
-static void ui_who_band(int day, int birthG, int *mn, int *md, int *mx) {
-  const float sc = birthG / (UI_WHO_MED[0] * 1000.0f);
-  *mn = (int)lroundf(ui_who_interp(UI_WHO_P3, day) * 1000.0f * sc);
-  *md = (int)lroundf(ui_who_interp(UI_WHO_MED, day) * 1000.0f * sc);
-  *mx = (int)lroundf(ui_who_interp(UI_WHO_P97, day) * 1000.0f * sc);
+// Mediana wagi wg siatek WHO 2006 (chlopcy) w kg, pelne miesiace 0..24 - te same liczby co centyle na stronie
+// (kolumna M z tabeli LMS, Insights.php). 5.7.0: bez skalowania waga urodzeniowa, ktore zanizalo linie o ok. 7%.
+static const float UI_WHO_M[25] = {3.3464f, 4.4709f, 5.5675f, 6.3762f, 7.0023f, 7.5105f, 7.934f, 8.297f, 8.6151f, 8.9014f, 9.1649f, 9.4122f, 9.6479f, 9.8749f, 10.0953f, 10.3108f, 10.5228f, 10.7319f, 10.9385f, 11.143f, 11.3462f, 11.5486f, 11.7504f, 11.9514f, 12.1515f};
+static int ui_who_median_g(int day) {
+  const float mo = day > 0 ? day / 30.4375f : 0;
+  if (mo >= 24) return (int)lroundf(UI_WHO_M[24] * 1000.0f);
+  const int i = (int)mo;
+  return (int)lroundf((UI_WHO_M[i] + (UI_WHO_M[i + 1] - UI_WHO_M[i]) * (mo - i)) * 1000.0f);
 }
 static void ui_gain_per_day(int day, int *lo, int *hi) {   // 0/0 gdy brak normy
   *lo = *hi = 0;
@@ -951,7 +943,7 @@ static void ui_weight_view_weight(lv_obj_t *v, const UiModel &m) {
   int maxDay = m.wTodayDay > m.wLastDay ? m.wTodayDay : m.wLastDay; if (maxDay < 28) maxDay = 28;
   int minG = 1 << 30, maxG = 0;
   for (int i = 0; i <= 8; ++i) {
-    int a, md, b; ui_who_band(maxDay * i / 8, m.wBirthG, &a, &md, &b);
+    const int md = ui_who_median_g(maxDay * i / 8);
     if (md > maxG) maxG = md; if (md < minG) minG = md;
   }
   for (int i = 0; i < m.wpN; ++i) { if (m.wpG[i] > maxG) maxG = m.wpG[i]; if (m.wpG[i] < minG) minG = m.wpG[i]; }
@@ -976,7 +968,7 @@ static void ui_weight_view_weight(lv_obj_t *v, const UiModel &m) {
   }
   // mediana WHO: cienka przerywana linia
   for (int k = 0; k <= 40; ++k) {
-    const int d = maxDay * k / 40; int a, md, b; ui_who_band(d, m.wBirthG, &a, &md, &b);
+    const int d = maxDay * k / 40, md = ui_who_median_g(d);
     uiWtMedPts[k].x = xv(d); uiWtMedPts[k].y = yv(md);
   }
   lv_obj_t *ml = lv_line_create(v);

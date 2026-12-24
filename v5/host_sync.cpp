@@ -45,7 +45,7 @@ const char *hostErrorText(int e) {
   switch (e) {
     case 0: return "brak";
     case 1: return "brak Wi-Fi";
-    case 2: return "siec/TLS";
+    case 2: return "sieć/TLS";
     case 3: return "HTTP";
     case 4: return "niepoprawne dane";
     default: return "?";
@@ -181,6 +181,9 @@ static long fetchRevision() {
 static long csvEpoch = -1;                     // epoka pliku na hostingu (-1 = nieznana -> pelne pobranie)
 static uint32_t lastFullMs = 0;
 static uint32_t dlPartCount = 0, dlFullCount = 0;
+// 5.7.0: kopia sparsowanych wpisow w zadaniu sieciowym (oryginal przejmuje petla UI) - po pobraniu
+// przyrostowym czytane sa tylko nowe wiersze, a nie caly dziennik od nowa.
+static Store *parsed = nullptr;
 constexpr uint32_t CSV_FULL_EVERY_MS = 6UL * 3600UL * 1000UL;
 
 static long metaVal(const char *line, const char *key) {
@@ -203,6 +206,8 @@ static void csvOkCommon(Store *s) {
   fromCache = false;
   syncedThisBoot = true;
   if (s->crc != cacheCrc) cacheDirty = true;
+  storeFree(parsed);
+  parsed = storeClone(s);
 }
 
 // Pobiera CSV; przy sukcesie podmienia `csv` i zwraca nowy Store (nullptr = blad).
@@ -252,7 +257,8 @@ static Store *downloadCsv() {
     PsBuf nb;
     nb.limit = HOST_CSV_MAX_BYTES;
     const bool ok = nb.append(csv.p, csv.len) && (add == 0 || nb.append(dl.p + off, add)) && csvLooksValid(nb.p, nb.len);
-    Store *s = ok ? storeParse(nb.p, nb.len) : nullptr;
+    Store *s = nullptr;
+    if (ok) s = parsed ? storeParseAppend(parsed, nb.p, csv.len, nb.len) : storeParse(nb.p, nb.len);
     if (!s) {
       nb.release();
       csvEpoch = -1;
@@ -388,6 +394,55 @@ static void parseCamDev(const char *json) {
   portEXIT_CRITICAL(&camMux);
 }
 
+// "camSleep":"polozenie,koniec,znana,od-do|od-do;..." (minuty od 1970) -> CamSleep
+static CamSleep camSleep;
+static void parseCamSleep(const char *json) {
+  static CamSleep c;
+  c.n = 0;
+  const char *p = strstr(json, "\"camSleep\":\"");
+  if (p) {
+    p += 12;
+    while (*p && *p != '"' && c.n < CAM_SLEEP_NIGHTS) {
+      CamSleepNight &n = c.night[c.n];
+      char *e = nullptr;
+      const long placed = strtol(p, &e, 10);
+      if (*e != ',') break;
+      const long end = strtol(e + 1, &e, 10);
+      if (*e != ',') break;
+      const long known = strtol(e + 1, &e, 10);
+      if (*e != ',') break;
+      n.placed = static_cast<int32_t>(placed * 60);
+      n.end = static_cast<int32_t>(end * 60);
+      n.known = known != 0;
+      n.n = 0;
+      do {
+        const long a = strtol(e + 1, &e, 10);
+        if (*e != '-') break;
+        const long b = strtol(e + 1, &e, 10);
+        if (n.n < CAM_SLEEP_SEGS) {
+          n.from[n.n] = static_cast<int32_t>(a * 60);
+          n.to[n.n] = static_cast<int32_t>(b * 60);
+          ++n.n;
+        } else {
+          n.to[n.n - 1] = static_cast<int32_t>(b * 60);   // wiecej przerw niz miejsca: ostatni odcinek siega dalej
+        }
+      } while (*e == '|');
+      if (n.n) ++c.n;
+      if (*e != ';') break;
+      p = e + 1;
+    }
+  }
+  portENTER_CRITICAL(&camMux);
+  memcpy(&camSleep, &c, sizeof c);
+  portEXIT_CRITICAL(&camMux);
+}
+
+void hostCamSleep(CamSleep &out) {
+  portENTER_CRITICAL(&camMux);
+  memcpy(&out, &camSleep, sizeof out);
+  portEXIT_CRITICAL(&camMux);
+}
+
 void hostCamDev(UiCam &out) {
   portENTER_CRITICAL(&camMux);
   memcpy(&out, &camDev, sizeof out);
@@ -424,6 +479,7 @@ static bool fetchStatusSettings() {
     }
     parseCamNight(reinterpret_cast<const char *>(b.p));
     parseCamDev(reinterpret_cast<const char *>(b.p));
+    parseCamSleep(reinterpret_cast<const char *>(b.p));
   }
   const bool ok = st == 200 && b.len;
   b.release();

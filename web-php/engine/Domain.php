@@ -32,6 +32,21 @@ final class Domain
         return (new DateTimeImmutable())->setDate($y, $mo, $da)->setTime($hh, $mm, 0);
     }
 
+    /** Znacznik czasu wpisu (jak csvDateTimeToDate, bez tworzenia obiektow; polnoc kazdej daty liczona raz). */
+    public static function ts(string $date, string $time): ?int
+    {
+        static $mid = [];
+        if (strlen($date) !== 10 || strlen($time) < 5) return null;
+        $h = (int)substr($time, 0, 2); $m = (int)substr($time, 3, 2);
+        if (!isset($mid[$date])) {
+            $y = (int)substr($date, 0, 4); $mo = (int)substr($date, 5, 2); $d = (int)substr($date, 8, 2);
+            $a = mktime(0, 0, 0, $mo, $d, $y);
+            $mid[$date] = [$a, mktime(0, 0, 0, $mo, $d + 1, $y) - $a === 86400, $y, $mo, $d];
+        }
+        $c = $mid[$date];
+        return $c[1] ? $c[0] + $h * 3600 + $m * 60 : (int)mktime($h, $m, 0, $c[3], $c[4], $c[2]);   // doba ze zmiana czasu
+    }
+
     public static function parseWebDateTime(string $value): ?DateTimeImmutable
     {
         if (strlen($value) !== 16) return null;
@@ -58,7 +73,7 @@ final class Domain
     public static function calculateAgeText(DateTimeImmutable $now): string
     {
         $days = self::calculateAgeDays($now);
-        if ($days < 0) return 'Wiek: data urodzenia jest w przyszlosci';
+        if ($days < 0) return 'Wiek: data urodzenia jest w przyszłości';
         $nowNoon = $now->setTime(12,0,0); $b = self::birthDate();
         $fullMonths = ((int)$nowNoon->format('Y') - (int)$b->format('Y')) * 12 + ((int)$nowNoon->format('n') - (int)$b->format('n'));
         if ((int)$nowNoon->format('j') < (int)$b->format('j')) $fullMonths--;
@@ -69,15 +84,15 @@ final class Domain
     public static function developmentTipForToday(DateTimeImmutable $now): string
     {
         $days = self::calculateAgeDays($now);
-        if ($days < 0) return 'Rozwoj: oczekiwanie na prawidlowy czas';
+        if ($days < 0) return 'Rozwój: oczekiwanie na prawidłowy czas';
         // Codzienny opis z pliku development_tips.php (dzien zycia 0..600).
         static $tips = null;
         if ($tips === null) {
             $f = __DIR__ . '/development_tips.php';
             $tips = is_file($f) ? (array)(require $f) : [];
         }
-        if (isset($tips[$days]) && $tips[$days] !== '') return "Dzien {$days}: " . $tips[$days];
-        return "Dzien {$days}: obserwuj rozwoj, zapewnij bliskosc, ruch i spokojny rytm dnia. Kazde dziecko rozwija sie we wlasnym tempie.";
+        if (isset($tips[$days]) && $tips[$days] !== '') return "Dzień {$days}: " . $tips[$days];
+        return "Dzień {$days}: obserwuj rozwój, zapewnij bliskość, ruch i spokojny rytm dnia. Każde dziecko rozwija się we własnym tempie.";
     }
     public static function dayOfLifeForDate(string $isoDate): int
     {
@@ -150,6 +165,7 @@ final class Domain
 
     public static function describeCsvEntry(array $e): string
     {
+        if (!self::isMilkType($e['type']) && $e['type'] !== 'KARMIENIE') return substr($e['date'],8,2) . '.' . substr($e['date'],5,2) . '. ' . $e['time'] . ' ' . self::entryLabel($e);
         $shortDate = substr($e['date'],8,2) . '.' . substr($e['date'],5,2) . '. ';
         $t = $shortDate . $e['time'] . ' ';
         if (self::isMilkType($e['type'])) $t .= self::milkTypeLabel($e['type']) . ' ' . $e['ml'] . ' ml';
@@ -203,16 +219,201 @@ final class Domain
     }
     private static function sleepHourIsNight(int $hour): bool { return $hour >= Config::SLEEP_NIGHT_START_HOUR || $hour < Config::SLEEP_NIGHT_END_HOUR; }
 
+    /* ------------------------------ SEN (5.11.0) ---------------------------------
+       Trzy zrodla, od najpewniejszego:
+         kamera    — noce z kamery przy lozeczku (SleepStats::cameraSleep): zasniecie, wyjecia, pobudka,
+         przycisk  — „Zasnal” / „Obudzil sie” zapisane recznie,
+         szacunek  — wpisy dopisywane same przy karmieniu (pobudka 30 min przed, sen 60 min po).
+       Jedna funkcja (sleepSessions) dla statusu, statystyk, raportow, spostrzezen i maila;
+       urzadzenie ma te same reguly w stats.cpp (sleepScan). */
+
+    /** Wpisy snu dopisywane przy karmieniu o godzinie $feed: [[typ, czas], ...] (szacunek). */
+    public static function autoSleepFor(DateTimeImmutable $feed): array
+    {
+        return [['SEN_STOP', $feed->modify('-' . Config::AUTO_WAKE_BEFORE_MIN . ' minutes')],
+                ['SEN_START', $feed->modify('+' . Config::AUTO_SLEEP_AFTER_MIN . ' minutes')]];
+    }
+
+    /**
+     * Oznacza szacowane wpisy snu: $e['auto'] = 1. Nowe maja znacznik w kolumnie ml; starsze poznajemy po
+     * ukladzie wierszy w pliku: SEN_STOP i zaraz po nim SEN_START dokladnie 90 min pozniej, albo (plik posortowany)
+     * po tym, ze oba wypadaja 30 min przed i 60 min po tym samym karmieniu. Dawny dodatkowy SEN_STOP z chwili
+     * zapisu karmienia (wiersz przed ta para) dostaje 'auto' = 2 i jest pomijany w obliczeniach.
+     */
+    public static function markAutoSleep(array $entries): array
+    {
+        $n = count($entries); $gap = (Config::AUTO_WAKE_BEFORE_MIN + Config::AUTO_SLEEP_AFTER_MIN) * 60;
+        for ($i = 0; $i < $n; $i++) {
+            $t = $entries[$i]['type'];
+            if ($t !== 'SEN_START' && $t !== 'SEN_STOP') continue;
+            if ($entries[$i]['ml'] === Config::SLEEP_AUTO_MARK) $entries[$i]['auto'] = 1;
+            if ($t !== 'SEN_STOP' || $i + 1 >= $n || $entries[$i + 1]['type'] !== 'SEN_START') continue;
+            $a = self::ts($entries[$i]['date'], $entries[$i]['time']); $b = self::ts($entries[$i + 1]['date'], $entries[$i + 1]['time']);
+            if ($a === null || $b === null || $b - $a !== $gap) continue;
+            $entries[$i]['auto'] = 1; $entries[$i + 1]['auto'] = 1;
+            if ($i >= 2 && $entries[$i - 1]['type'] === 'SEN_STOP' && empty($entries[$i - 1]['auto'])
+                && ($entries[$i - 2]['type'] === 'KARMIENIE' || self::isMilkType($entries[$i - 2]['type']))) $entries[$i - 1]['auto'] = 2;
+        }
+        $left = ['SEN_STOP' => [], 'SEN_START' => []]; $feeds = [];
+        foreach ($entries as $i => $e) {
+            if (isset($left[$e['type']])) { if (empty($e['auto'])) $left[$e['type']][self::ts($e['date'], $e['time'])] = $i; }
+            elseif ($e['type'] === 'KARMIENIE') $feeds[] = self::ts($e['date'], $e['time']);
+        }
+        if ($left['SEN_STOP'] && $left['SEN_START']) foreach ($feeds as $f) {
+            $a = $left['SEN_STOP'][$f - Config::AUTO_WAKE_BEFORE_MIN * 60] ?? null; $b = $left['SEN_START'][$f + Config::AUTO_SLEEP_AFTER_MIN * 60] ?? null;
+            if ($a !== null && $b !== null) { $entries[$a]['auto'] = 1; $entries[$b]['auto'] = 1; }
+        }
+        return $entries;
+    }
+
+    /**
+     * Sesje snu z wpisow: [['start','stop','min','open','src','est'], ...] po czasie. Czasy w sekundach, est = minuty szacunku.
+     * Przycisk ma pierwszenstwo: szacowane zasniecie nie przerywa trwajacego snu i nie dziala, gdy po karmieniu ktos
+     * zapisal „Zasnal”; szacowana pobudka ustepuje pobudce z przycisku; samo karmienie zawsze konczy trwajacy sen.
+     * $issues (opcjonalnie): liczniki nieparzystych wpisow z przyciskow.
+     */
+    public static function rowSleepSessions(array $entries, int $nowTs, ?array &$issues = null): array
+    {
+        $issues = ['orphanStop' => 0, 'lostStart' => 0, 'tooLong' => 0];
+        $ev = []; $feeds = []; $manStart = []; $manStop = [];
+        $wake = Config::AUTO_WAKE_BEFORE_MIN * 60; $fall = Config::AUTO_SLEEP_AFTER_MIN * 60;
+        foreach ($entries as $i => $e) {
+            $start = $e['type'] === 'SEN_START';
+            if (!$start && $e['type'] !== 'SEN_STOP') continue;
+            $ts = self::ts($e['date'], $e['time']);
+            if ($ts === null || $ts > $nowTs + 60) continue;          // szacowane „zasnal” jest zwykle w przyszlosci
+            $auto = $e['auto'] ?? 0;
+            if ($auto === 2) continue;
+            if ($auto) {
+                $f = $start ? $ts - $fall : $ts + $wake;
+                $feeds[$f] = true;
+                $ev[] = [$ts, $i, $start ? 's' : 'e', $f];
+            } else {
+                $ev[] = [$ts, $i, $start ? 'S' : 'E', 0];
+                if ($start) $manStart[] = $ts; else $manStop[] = $ts;
+            }
+        }
+        foreach ($feeds as $f => $_) if ($f <= $nowTs + 60) $ev[] = [$f, PHP_INT_MAX, 'F', $f];
+        usort($ev, static fn($a, $b) => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+        $feeds = array_keys($feeds); sort($feeds); sort($manStart); sort($manStop);
+        $any = static function (array $l, int $a, int $b): bool {     // czy lista (rosnaca) ma element w [a, b]
+            $lo = 0; $hi = count($l);
+            while ($lo < $hi) { $m = ($lo + $hi) >> 1; if ($l[$m] < $a) $lo = $m + 1; else $hi = $m; }
+            return $lo < count($l) && $l[$lo] <= $b;
+        };
+        $out = []; $open = null; $openAuto = false;
+        $close = static function (int $stop, bool $auto) use (&$out, &$open, &$openAuto, &$issues): void {
+            $min = intdiv($stop - $open, 60);
+            if ($openAuto && $auto && $min < Config::AUTO_MIN_SLEEP_MIN) { $open = null; return; }
+            if ($min >= 1 && $min <= Config::SLEEP_MAX_SESSION_MIN) {
+                $est = $openAuto || $auto;
+                $out[] = ['start' => $open, 'stop' => $stop, 'min' => $min, 'open' => false, 'src' => $est ? 'szacunek' : 'przycisk', 'est' => $est ? $min : 0];
+            } elseif ($min > Config::SLEEP_MAX_SESSION_MIN) $issues['tooLong']++;
+            $open = null;
+        };
+        foreach ($ev as [$ts, , $k, $f]) {
+            if ($k === 'S') {
+                if ($open !== null && !$openAuto) $issues['lostStart']++;
+                $open = $ts; $openAuto = false;
+            } elseif ($k === 's') {
+                if ($open !== null || $any($manStart, $f + 1, $ts) || $any($feeds, $f + 1, $ts + $wake)) continue;
+                $open = $ts; $openAuto = true;
+            } elseif ($k === 'E') {
+                if ($open === null) { $issues['orphanStop']++; continue; }
+                $close($ts, false);
+            } elseif ($k === 'e') {
+                if ($open !== null && !$any($manStop, $ts, $f)) $close($ts, true);
+            } elseif ($open !== null && $open < $ts) {
+                $close($ts, true);
+            }
+        }
+        if ($open !== null) {
+            $min = intdiv($nowTs - $open, 60);
+            if ($min >= 0 && $min <= Config::SLEEP_MAX_SESSION_MIN) $out[] = ['start' => $open, 'stop' => max($open, $nowTs), 'min' => $min, 'open' => true, 'src' => $openAuto ? 'szacunek' : 'przycisk', 'est' => $openAuto ? $min : 0];
+        }
+        return $out;
+    }
+
+    /**
+     * Naklada noce z kamery na sesje z wpisow. $cam: [['placed','end','known','segs' => [[od, do], ...]], ...] po czasie.
+     * Od polozenia do konca nocy liczy sie tylko kamera. Kamera pracuje do 6:00: gdy dziecko wtedy jeszcze lezy
+     * ('known' = false), reszta snu po tej godzinie zostaje z wpisow. Przycisk sprzed polozenia zostaje, gdy to > 30 min.
+     */
+    public static function applyCameraSleep(array $sessions, array $cam): array
+    {
+        if (!$cam) return $sessions;
+        $piece = static function (array $s, int $a, int $b): array {
+            $min = intdiv($b - $a, 60);
+            return ['start' => $a, 'stop' => $b, 'min' => $min, 'open' => $s['open'] && $b === $s['stop'], 'src' => $s['src'], 'est' => $s['est'] > 0 ? $min : 0];
+        };
+        // sesje sa rozlaczne i po czasie, wiec kazda noc podmienia tylko swoj wycinek listy
+        foreach ($cam as $n) {
+            $lo = 0; $hi = count($sessions);
+            while ($lo < $hi) { $m = ($lo + $hi) >> 1; if ($sessions[$m]['stop'] <= $n['placed']) $lo = $m + 1; else $hi = $m; }
+            $out = []; $tail = null; $to = $lo;
+            for ($cnt = count($sessions); $to < $cnt && $sessions[$to]['start'] < $n['end']; $to++) {
+                $s = $sessions[$to];
+                $btn = $s['src'] !== 'szacunek';
+                if ($btn && $n['placed'] - $s['start'] > 1800) $out[] = $piece($s, $s['start'], $n['placed']);
+                if ($s['stop'] - $n['end'] >= 60 && (!$n['known'] || ($btn && $s['stop'] - $n['end'] > 1800))) $tail = $piece($s, $n['end'], $s['stop']);
+            }
+            $k = count($n['segs']);
+            foreach ($n['segs'] as $i => [$a, $b]) {
+                $min = intdiv($b - $a, 60);
+                $c = ['start' => $a, 'stop' => $b, 'min' => $min, 'open' => false, 'src' => 'kamera', 'est' => 0];
+                if ($tail !== null && $i === $k - 1 && $b === $n['end']) {   // spi dalej po koncu pracy kamery
+                    $c['stop'] = $tail['stop']; $c['min'] = $min + $tail['min']; $c['open'] = $tail['open']; $c['est'] = $tail['est']; $tail = null;
+                }
+                $out[] = $c;
+            }
+            if ($tail !== null) $out[] = $tail;
+            array_splice($sessions, $lo, $to - $lo, $out);
+        }
+        return $sessions;
+    }
+
+    /** Wszystkie sesje snu: wpisy + noce z kamery (patrz opis wyzej). */
+    public static function sleepSessions(array $entries, int $nowTs, array $cam = [], ?array &$issues = null): array
+    {
+        return self::applyCameraSleep(self::rowSleepSessions($entries, $nowTs, $issues), $cam);
+    }
+
+    /** Czy sesja to drzemka: zaczeta w dzien (7-21) i nie jest noca z kamery. */
+    public static function isNap(array $s): bool
+    {
+        return $s['src'] !== 'kamera' && !self::sleepHourIsNight((int)date('G', $s['start']));
+    }
+
+    /** Minuty snu sesji wg dat: [data => [dzien, noc, w tym szacunek, w tym kamera]] (podzial na pelnych godzinach). */
+    public static function sleepByDate(array $s): array
+    {
+        $out = []; $cur = $s['start']; $guard = 0; $estFrom = $s['est'] >= $s['min'] ? $s['start'] : $s['stop'] - $s['est'] * 60;
+        while ($cur < $s['stop'] && $guard++ < 4000) {
+            [$iso, $h, $mi, $se] = explode(' ', date('Y-m-d G i s', $cur));
+            $next = min($s['stop'], $cur + 3600 - ((int)$mi * 60 + (int)$se));
+            $seg = intdiv($next - $cur, 60);
+            if ($seg > 0) {
+                $out[$iso] ??= [0, 0, 0, 0];
+                $out[$iso][self::sleepHourIsNight((int)$h) ? 1 : 0] += $seg;
+                $est = $s['est'] > 0 && $next > $estFrom ? min($seg, intdiv($next - max($cur, $estFrom), 60)) : 0;
+                $out[$iso][2] += $est;
+                if ($s['src'] === 'kamera') $out[$iso][3] += $seg - $est;
+            }
+            $cur = $next;
+        }
+        return $out;
+    }
+
     /* ------------------ Ostatnie wpisy / rytm (na liscie wpisow) ----------------- */
     // $entries: lista wpisow w kolejnosci z pliku (moze zawierac wpisy dopisane wstecz).
     // Od 5.5.0 wszystko, co zalezy od czasu, liczone jest PO CZASIE, a nie po kolejnosci wierszy
     // (tak samo jak na urzadzeniu, stats.cpp): stan snu, ostatnia waga, przerwy miedzy karmieniami.
-    public static function loadLatestEntries(array $entries, DateTimeImmutable $now): array
+    public static function loadLatestEntries(array $entries, DateTimeImmutable $now, array $cam = []): array
     {
         $res = [
             'lastFeeding' => 'Brak zapisanego wpisu', 'lastMilk' => 'Brak zapisanego wpisu',
             'lastFeedingTime' => null, 'lastMilkTime' => null, 'lastWeightG' => 0, 'lastBath' => null,
-            'sleepInProgress' => false, 'sleepStartedTime' => null, 'lastWakeTime' => null,
+            'sleepInProgress' => false, 'sleepStartedTime' => null, 'lastWakeTime' => null, 'sleepSrc' => '',
             'avgFeedingGapMin' => 0, 'longestFeedingGapMin' => 0, 'todayFeedingCount' => 0, 'nextFeedingEta' => null,
         ];
         $today = self::dateIso(self::dayOffsetFromToday(0, $now));
@@ -220,9 +421,9 @@ final class Domain
         // Gdy zegar cofniety, data z pliku bywa "w przyszlosci" — uzywamy Any jako
         // fallbacku, zeby "ostatnie karmienie/butelka" nigdy nie znikaly.
         $feedAny = null; $feedPast = null; $milkAny = null; $milkPast = null;
-        $feedAnyText = ''; $feedPastText = ''; $milkAnyText = ''; $milkPastText = '';
+        $feedAnyText = ''; $feedPastText = '';
         $nowLimit = $now->getTimestamp() + 60;
-        $todayFeeds = []; $sleepEv = []; $weightTs = null; $bathDate = null;
+        $todayFeeds = []; $weightTs = null; $bathDate = null;
         foreach ($entries as $idx => $e) {
             $stamp = self::csvDateTimeToDate($e['date'], $e['time']);
             if ($stamp === null) continue;
@@ -232,39 +433,29 @@ final class Domain
                 if ($ts <= $nowLimit && ($feedPast === null || $ts >= $feedPast->getTimestamp())) { $feedPast = $stamp; $feedPastText = self::formatEntryForUi($e); }
                 if ($e['date'] === $today) { $res['todayFeedingCount']++; if ($ts <= $nowLimit) $todayFeeds[] = $ts; }
             } elseif (self::isMilkType($e['type'])) {
-                if ($milkAny === null || $ts >= $milkAny->getTimestamp()) { $milkAny = $stamp; $milkAnyText = self::formatEntryForUi($e); }
-                if ($ts <= $nowLimit && ($milkPast === null || $ts >= $milkPast->getTimestamp())) { $milkPast = $stamp; $milkPastText = self::formatEntryForUi($e); }
+                if ($milkAny === null || $ts >= $milkAny->getTimestamp()) $milkAny = $stamp;
+                if ($ts <= $nowLimit && ($milkPast === null || $ts >= $milkPast->getTimestamp())) $milkPast = $stamp;
             } elseif ($e['type'] === 'WAGA' && $e['ml'] > 0) {
                 // B1: najnowsza waga po dacie i godzinie (waga dopisana wstecz nie zastepuje nowszej)
                 if ($weightTs === null || $ts >= $weightTs) { $weightTs = $ts; $res['lastWeightG'] = $e['ml']; }
             } elseif ($e['type'] === 'KAPIEL') {
                 if ($bathDate === null || strcmp($e['date'], $bathDate) >= 0) $bathDate = $e['date'];
-            } elseif ($e['type'] === 'SEN_START' || $e['type'] === 'SEN_STOP') {
-                if ($ts <= $nowLimit) $sleepEv[] = [$ts, $idx, $e['type'], $stamp];   // A1: bez wpisow z przyszlosci
             }
         }
         $res['lastBath'] = $bathDate;
-        // A1: sen po czasie (jak buildDayStats i firmware). START otwiera sesje, STOP zamyka otwarta
-        // sesje (pobudka = czas STOP). A2: otwarta sesja dluzsza niz SLEEP_MAX_SESSION_MIN to
-        // zapomniany STOP — nie pokazujemy "Spi" bez konca.
-        usort($sleepEv, static fn($a, $b) => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
-        $open = null;
-        foreach ($sleepEv as $ev) {
-            if ($ev[2] === 'SEN_START') { $open = $ev[3]; continue; }
-            if ($open === null) continue;
-            $res['lastWakeTime'] = $ev[3];
-            $open = null;
-        }
-        if ($open !== null) {
-            $dur = intdiv($now->getTimestamp() - $open->getTimestamp(), 60);
-            if ($dur <= Config::SLEEP_MAX_SESSION_MIN) { $res['sleepInProgress'] = true; $res['sleepStartedTime'] = $open; }
+        // 5.11.0: stan snu z tych samych sesji, co statystyki i raporty (kamera > przycisk > szacunek).
+        foreach (self::sleepSessions($entries, $now->getTimestamp(), $cam) as $ss) {
+            $res['sleepSrc'] = $ss['est'] > 0 ? 'szacunek' : $ss['src'];
+            if ($ss['open']) { $res['sleepInProgress'] = true; $res['sleepStartedTime'] = $now->setTimestamp($ss['start']); }
+            else $res['lastWakeTime'] = $now->setTimestamp($ss['stop']);
         }
         // Wybor "ostatniego": preferujemy najpozniejszy PRZESZLY; jesli zegar cofniety
         // (brak przeszlych), uzywamy najpozniejszego ogolem — "ostatnie" nigdy nie znika.
         if ($feedPast !== null) { $res['lastFeeding'] = $feedPastText; $res['lastFeedingTime'] = $feedPast; }
         elseif ($feedAny !== null) { $res['lastFeeding'] = $feedAnyText; $res['lastFeedingTime'] = $feedAny; }
-        if ($milkPast !== null) { $res['lastMilk'] = $milkPastText; $res['lastMilkTime'] = $milkPast; }
-        elseif ($milkAny !== null) { $res['lastMilk'] = $milkAnyText; $res['lastMilkTime'] = $milkAny; }
+        // 5.11.0: butelka z mlekiem mieszanym to dwa wiersze z ta sama godzina — pokazujemy sume
+        $milk = $milkPast ?? $milkAny;
+        if ($milk !== null) { $res['lastMilk'] = self::bottleText($entries, $milk); $res['lastMilkTime'] = $milk; }
         // B2: przerwy miedzy dzisiejszymi karmieniami PO CZASIE; najdluzsza obejmuje tez trwajaca
         // przerwe od ostatniego karmienia, o ile to karmienie bylo dzisiaj (tak samo na urzadzeniu).
         sort($todayFeeds);
@@ -282,76 +473,47 @@ final class Domain
         return $res;
     }
 
+    /** Opis butelki z danej minuty: suma wszystkich wierszy mleka z tym czasem. */
+    private static function bottleText(array $entries, DateTimeImmutable $t): string
+    {
+        $d = $t->format('Y-m-d'); $hm = $t->format('H:i'); $sum = 0; $types = []; $one = null;
+        foreach ($entries as $e) {
+            if ($e['date'] !== $d || $e['time'] !== $hm || !self::isMilkType($e['type'])) continue;
+            $sum += $e['ml']; $types[$e['type']] = true; $one = $e;
+        }
+        if ($one === null) return 'Brak zapisanego wpisu';
+        $one['ml'] = $sum;
+        if (count($types) > 1) $one['type'] = 'MLEKO_MIESZANE';
+        return self::formatEntryForUi($one);
+    }
+
     /* --------------------------- Statystyki dnia --------------------------------- */
     private static function emptyDaySummary(): array
     {
         return ['feedingCount'=>0,'milkCount'=>0,'milkMl'=>0,'motherMilkMl'=>0,'modifiedMilkMl'=>0,'mixedMilkMl'=>0,
             'piersLeftMin'=>0,'piersRightMin'=>0,'diaperWet'=>0,'diaperDirty'=>0,'pumpingMl'=>0,
-            'vitaminD'=>false,'weightG'=>0,'sleepDayMin'=>0,'sleepNightMin'=>0,'napCount'=>0,'bathCount'=>0];
+            'vitaminD'=>false,'weightG'=>0,'sleepDayMin'=>0,'sleepNightMin'=>0,'sleepEstMin'=>0,'napCount'=>0,'bathCount'=>0];
     }
-    private static function accrueSleepInterval(DateTimeImmutable $start, DateTimeImmutable $stop, array $iso, array &$stats): void
-    {
-        if ($stop->getTimestamp() <= $start->getTimestamp()) return;
-        $cur = $start; $guard = 0;
-        while ($cur->getTimestamp() < $stop->getTimestamp() && $guard++ < 4000) {
-            $night = self::sleepHourIsNight((int)$cur->format('G'));
-            $min = (int)$cur->format('i'); $sec = (int)$cur->format('s');
-            $nextHour = ($min === 0 && $sec === 0) ? $cur->modify('+3600 seconds') : $cur->modify('+' . (3600 - ($min * 60 + $sec)) . ' seconds');
-            $segEnd = $nextHour->getTimestamp() < $stop->getTimestamp() ? $nextHour : $stop;
-            $segMin = intdiv($segEnd->getTimestamp() - $cur->getTimestamp(), 60);
-            if ($segMin > 0) {
-                $segDate = self::dateIso(self::beginningOfDay($cur));
-                foreach ($iso as $i => $isoDate) {
-                    if ($segDate === $isoDate) { if ($night) $stats[$i]['sleepNightMin'] += $segMin; else $stats[$i]['sleepDayMin'] += $segMin; break; }
-                }
-            }
-            $cur = $segEnd;
-        }
-    }
-    private static function accrueNapCount(?DateTimeImmutable $start, array $iso, array &$stats): void
-    {
-        if ($start === null) return;
-        if (self::sleepHourIsNight((int)$start->format('G'))) return;
-        $startDate = self::dateIso(self::beginningOfDay($start));
-        foreach ($iso as $i => $isoDate) { if ($startDate === $isoDate) { $stats[$i]['napCount']++; return; } }
-    }
-    public static function buildDayStats(array $entries, DateTimeImmutable $now): array
+    public static function buildDayStats(array $entries, DateTimeImmutable $now, array $cam = []): array
     {
         $iso = []; $days = []; $stats = [];
         for ($i = 0; $i < self::STATS_DAY_COUNT; $i++) {
             $d = self::dayOffsetFromToday($i, $now); $days[$i] = $d; $iso[$i] = self::dateIso($d); $stats[$i] = self::emptyDaySummary();
         }
-        // SEN: sesje budujemy z zdarzen posortowanych CHRONOLOGICZNIE (plik CSV moze miec wpisy poza kolejnoscia),
-        // z odrzucaniem sesji dluzszych niz SLEEP_MAX_SESSION_MIN (zapomniany STOP) -> brak "25 h snu w dobie".
-        $sleepEv = [];
-        foreach ($entries as $idx => $e) {
-            if ($e['type'] !== 'SEN_START' && $e['type'] !== 'SEN_STOP') continue;
-            $ts = self::csvDateTimeToDate($e['date'], $e['time']);
-            if ($ts !== null) $sleepEv[] = [$ts->getTimestamp(), $idx, $e['type'], $ts];
-        }
-        usort($sleepEv, function ($a, $b) { return $a[0] <=> $b[0] ?: $a[1] <=> $b[1]; });
-        $openSleepStart = null;
-        foreach ($sleepEv as $ev) {
-            if ($ev[2] === 'SEN_START') { $openSleepStart = $ev[3]; continue; }
-            if ($openSleepStart === null) continue;
-            $dur = intdiv($ev[0] - $openSleepStart->getTimestamp(), 60);
-            if ($dur >= 1 && $dur <= Config::SLEEP_MAX_SESSION_MIN) {
-                self::accrueSleepInterval($openSleepStart, $ev[3], $iso, $stats);
-                self::accrueNapCount($openSleepStart, $iso, $stats);
+        $idx = array_flip($iso); $first = $days[self::STATS_DAY_COUNT - 1]->getTimestamp();
+        foreach (self::sleepSessions($entries, $now->getTimestamp(), $cam) as $ss) {
+            if ($ss['stop'] < $first) continue;
+            foreach (self::sleepByDate($ss) as $d => [$dm, $nm, $em]) if (isset($idx[$d])) {
+                $i = $idx[$d]; $stats[$i]['sleepDayMin'] += $dm; $stats[$i]['sleepNightMin'] += $nm; $stats[$i]['sleepEstMin'] += $em;
             }
-            $openSleepStart = null;
+            $d = date('Y-m-d', $ss['start']);
+            if (isset($idx[$d]) && $ss['min'] >= 1 && self::isNap($ss)) $stats[$idx[$d]]['napCount']++;
         }
-        if ($openSleepStart !== null) {
-            $dur = intdiv($now->getTimestamp() - $openSleepStart->getTimestamp(), 60);
-            if ($dur >= 1 && $dur <= Config::SLEEP_MAX_SESSION_MIN) {
-                self::accrueSleepInterval($openSleepStart, $now, $iso, $stats);
-                self::accrueNapCount($openSleepStart, $iso, $stats);
-            }
-        }
+        $wAt = [];
         foreach ($entries as $e) {
             if ($e['type'] === 'SEN_START' || $e['type'] === 'SEN_STOP') continue;
-            foreach ($iso as $i => $isoDate) {
-                if ($e['date'] !== $isoDate) continue;
+            if (isset($idx[$e['date']])) {
+                $i = $idx[$e['date']];
                 $s = &$stats[$i];
                 if ($e['type'] === 'KARMIENIE') { $s['feedingCount']++; $s['piersLeftMin'] += $e['piersLeft']; $s['piersRightMin'] += $e['piersRight']; }
                 elseif (self::isMilkType($e['type'])) { $s['milkCount']++; $s['milkMl'] += $e['ml']; if ($e['type'] === 'MLEKO_MATKI') $s['motherMilkMl'] += $e['ml']; elseif ($e['type'] === 'MLEKO_MODYFIKOWANE') $s['modifiedMilkMl'] += $e['ml']; elseif ($e['type'] === 'MLEKO_MIESZANE') $s['mixedMilkMl'] += $e['ml']; }
@@ -359,9 +521,9 @@ final class Domain
                 elseif ($e['type'] === 'PIELUCHA_BRUDNA') $s['diaperDirty']++;
                 elseif ($e['type'] === 'ODCIAGANIE') $s['pumpingMl'] += $e['ml'];
                 elseif ($e['type'] === 'WITAMINA_D') $s['vitaminD'] = true;
-                elseif ($e['type'] === 'WAGA') $s['weightG'] = $e['ml'];
+                elseif ($e['type'] === 'WAGA') { if (strcmp($e['time'], $wAt[$i] ?? '') >= 0) { $wAt[$i] = $e['time']; $s['weightG'] = $e['ml']; } }
                 elseif ($e['type'] === 'KAPIEL') $s['bathCount']++;
-                unset($s); break;
+                unset($s);
             }
         }
         return ['iso' => $iso, 'days' => $days, 'stats' => $stats];
@@ -383,10 +545,18 @@ final class Domain
     {
         if ($then === null) return '';
         $delta = $now->getTimestamp() - $then->getTimestamp();
-        if ($delta < -60) return 'w przyszlosci';
+        if ($delta < -60) return 'w przyszłości';
         if ($delta < 0) $delta = 0;
         $h = intdiv($delta, 3600); $m = intdiv($delta % 3600, 60);
         return $h === 0 ? "{$m} min temu" : "{$h} godz. {$m} min temu";
+    }
+
+    /** Nazwa wpisu na listach; szacowany sen jest podpisany. */
+    private static function entryLabel(array $e): string
+    {
+        if (self::isMilkType($e['type'])) return self::milkTypeLabel($e['type']);
+        if ($e['type'] === 'SEN_START' || $e['type'] === 'SEN_STOP') return ($e['type'] === 'SEN_START' ? 'ZASNĄŁ' : 'OBUDZIŁ SIĘ') . (!empty($e['auto']) ? ' (szacunek)' : '');
+        return ['PIELUCHA_MOKRA' => 'PIELUCHA MOKRA', 'PIELUCHA_BRUDNA' => 'PIELUCHA BRUDNA', 'ODCIAGANIE' => 'ODCIĄGANIE', 'WITAMINA_D' => 'WITAMINA D', 'KAPIEL' => 'KĄPIEL'][$e['type']] ?? $e['type'];
     }
 
     // Buduje wpisy pod /api/entries (label + fizyczny lineIndex).
@@ -397,11 +567,13 @@ final class Domain
             if (strncmp($e['date'], $targetDate, strlen($targetDate)) !== 0) continue;
             $out[] = [
                 'date' => $e['date'], 'time' => $e['time'], 'type' => $e['type'],
-                'label' => self::isMilkType($e['type']) ? self::milkTypeLabel($e['type']) : $e['type'],
-                'ml' => $e['ml'], 'piersLeftMin' => $e['piersLeft'], 'piersRightMin' => $e['piersRight'],
+                'label' => self::entryLabel($e),
+                'ml' => ($e['type'] === 'SEN_START' || $e['type'] === 'SEN_STOP') ? 0 : $e['ml'], 'piersLeftMin' => $e['piersLeft'], 'piersRightMin' => $e['piersRight'],
                 'lineIndex' => $e['lineIndex'] ?? -1,
-            ];
+            ] + (!empty($e['auto']) ? ['auto' => $e['auto']] : []);
         }
+        // 5.11.0: po godzinie (wpis dopisany wstecz trafia na swoje miejsce), a w tej samej minucie jak w pliku
+        usort($out, static fn($a, $b) => strcmp($a['time'], $b['time']) ?: $a['lineIndex'] <=> $b['lineIndex']);
         return $out;
     }
     // Podsumowanie kapieli dla mini kalendarza: dni z kapiela (bez godzin), ostatnia
@@ -442,9 +614,10 @@ final class Domain
         foreach ($entries as $e) {
             if ($e['type'] !== 'WAGA') continue;
             $dol = self::dayOfLifeForDate($e['date']); if ($dol < 0) continue;
-            $points[] = ['day' => $dol, 'date' => $e['date'], 'g' => $e['ml']];
+            $points[] = ['day' => $dol, 'date' => $e['date'], 'g' => $e['ml'], 't' => $e['time']];
         }
-        return $points;
+        usort($points, static fn($a, $b) => strcmp($a['date'] . $a['t'], $b['date'] . $b['t']));   // wazenie dopisane wstecz na swoim miejscu
+        return array_map(static fn($p) => ['day' => $p['day'], 'date' => $p['date'], 'g' => $p['g']], $points);
     }
 
     /* ------------------------- Przyrost wagi: slupki tygodniowe -------------------------

@@ -19,6 +19,14 @@ interface Repository
     public function append(string $type, DateTimeImmutable $when, int $ml, int $piersLeft = -1, int $piersRight = -1): bool;
 
     /**
+     * 5.11.0: dopisuje kilka wierszy JEDNYM zapisem (karmienie + mleko + sen) — albo wszystkie, albo zaden.
+     * $rows: [[typ, DateTimeImmutable, ml, piersLewa, piersPrawa], ...] (piersi: -1 = bez kolumn).
+     * $key: identyfikator zapisu; powtorka tego samego klucza w ciagu $ttl sekund nie dodaje nic drugi raz.
+     * Zwraca 'ok' | 'dup' (juz zapisane) | 'fail' (nic nie zapisano).
+     */
+    public function appendMany(array $rows, string $key = '', int $ttl = 5): string;
+
+    /**
      * Usuwa wpis po lineIndex. Zwraca ['ok'=>bool, 'removed'=>string, 'stale'=>bool].
      * $expect (date, time, type): wpis musi sie zgadzac, inaczej nic nie usuwa i zwraca stale=true.
      * $withMilk: dla KARMIENIA usuwa tez mleko z ta sama data i godzina.

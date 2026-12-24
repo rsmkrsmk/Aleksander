@@ -31,9 +31,10 @@ static const DressBand DRESS[] = {
     {18, "Lekko chłodno: body z długim rękawem, pajacyk, skarpetki, lekka czapka"},
     {13, "Chłodno: body, pajacyk, sweterek, czapka, kocyk do wózka"},
     {6, "Zimno: trzy warstwy, ciepłe skarpetki, kombinezon przejściowy, czapka"},
-    {0, "Mróz: body, polar, kombinezon zimowy, czapka na uszy, rożek lub śpiworek"},
-    {-12, "Duży mróz: maksimum warstw, śpiworek zimowy, krótko na dworze"},
-    {-1000, "Poniżej -12°: odłóż spacer – wychłodzenie grozi szybciej niż korzyść ze spaceru"}};
+    {1, "Bardzo zimno: polar, kombinezon zimowy, czapka, kocyk"},
+    {-4, "Lekki mróz: polar, zimowy kombinezon, czapka, śpiworek"},
+    {-10, "Mróz: zimowy śpiworek, czapka, rękawiczki, krótki spacer"},
+    {-1000, "Poniżej -10°: lepiej odłóż spacer na cieplejszą porę"}};
 
 static int weatherKind(int c) {   // 0 slonce .. 6 burza (kody WMO)
   if (c == 0) return 0;
@@ -41,7 +42,7 @@ static int weatherKind(int c) {   // 0 slonce .. 6 burza (kody WMO)
   if (c == 3) return 2;
   if (c == 45 || c == 48) return 3;
   if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return 4;
-  if (c >= 71 && c <= 77) return 5;
+  if ((c >= 71 && c <= 77) || c == 85 || c == 86) return 5;   // 85/86 = przelotny snieg
   if (c >= 95) return 6;
   return 2;
 }
@@ -117,8 +118,18 @@ static const Entry *latestOf(const Store *s, time_t limit, Pred pred) {
   return any;
 }
 
+// Butelka z mlekiem mieszanym to dwa wiersze z ta sama godzina - ilosc jest ich suma (5.7.0).
+static int bottleMl(const Store *s, const Entry *b) {
+  if (!s || !b) return 0;
+  int sum = 0;
+  uint32_t i = static_cast<uint32_t>(b - s->e);
+  while (i > 0 && s->e[i - 1].t == b->t) --i;
+  for (; i < s->n && s->e[i].t == b->t; ++i) if (etIsMilk(s->e[i].type)) sum += s->e[i].ml;
+  return sum;
+}
+
 // "15:20 · karmienie" / "17.10 15:20 · 120 ml" (data, gdy wpis nie jest z dzisiaj)
-static void entryLine(char *dst, size_t n, const Entry *e, int todayDay, bool bottle) {
+static void entryLine(char *dst, size_t n, const Entry *e, int todayDay, bool bottle, int ml = 0) {
   dst[0] = 0;
   if (!e) return;
   char when[16];
@@ -129,7 +140,7 @@ static void entryLine(char *dst, size_t n, const Entry *e, int todayDay, bool bo
   } else {
     snprintf(when, sizeof when, "%02d:%02d", e->mod / 60, e->mod % 60);
   }
-  if (bottle) snprintf(dst, n, "%s · %u ml", when, static_cast<unsigned>(e->ml));
+  if (bottle) snprintf(dst, n, "%s · %u ml", when, static_cast<unsigned>(ml));
   else snprintf(dst, n, "%s · karmienie", when);
 }
 
@@ -137,13 +148,13 @@ static void entryLine(char *dst, size_t n, const Entry *e, int todayDay, bool bo
 constexpr int WIN_DAYS = 15;   // dzis + 14 dni wstecz
 struct DayAgg {
   int feed, milkMl, milkMother, milkModified, milkMixed, wet, dirty, bath;
-  int sleepDay, sleepNight;
+  int sleepDay, sleepNight, sleepEst;
 };
 
 static bool isNightHour(int h) { return h >= SLEEP_NIGHT_START_HOUR || h < SLEEP_NIGHT_END_HOUR; }
 
 // Dzieli sen [a,b) na minuty nocne/dzienne i przypisuje do dob kalendarzowych okna.
-static void accrueSleep(time_t a, time_t b, int todayDay, DayAgg *agg) {
+static void accrueSleep(time_t a, time_t b, int todayDay, DayAgg *agg, bool est) {
   time_t cur = a;
   int guard = 0;
   while (cur < b && guard++ < 2000) {
@@ -157,38 +168,143 @@ static void accrueSleep(time_t a, time_t b, int todayDay, DayAgg *agg) {
     if (segMin > 0 && k >= 0 && k < WIN_DAYS) {
       if (isNightHour(t.tm_hour)) agg[k].sleepNight += segMin;
       else agg[k].sleepDay += segMin;
+      if (est) agg[k].sleepEst += segMin;
     }
     cur = segEnd;
   }
 }
 
-// Sesje snu: zdarzenia posortowane po czasie (Store jest posortowany), pomijamy zdarzenia
-// z przyszlosci (auto-sen panelu WWW dopisuje SEN_START na +60 min), sesje < 1 min lub
-// > SLEEP_MAX_SESSION_MIN odrzucamy (zapomniany STOP), zgodnie z panelem PHP.
-static void sleepScan(const Store *s, time_t now, int todayDay, DayAgg *agg, SleepState &st) {
+// SEN (5.7.0) - te same reguly co Domain::sleepSessions na stronie, od najpewniejszego zrodla:
+//   kamera (noce z lozeczka) > przycisk („Zasnal” / „Obudzil sie”) > szacunek dopisany przy karmieniu.
+// Sesje < 1 min i > SLEEP_MAX_SESSION_MIN (zapomniany STOP) odpadaja, zdarzenia z przyszlosci sa pomijane.
+struct Sess { time_t a, b; uint8_t src; bool open; int32_t est; };   // src: 0 szacunek, 1 przycisk, 2 kamera; est = koncowe sekundy szacunku
+struct SessList {
+  Sess *v = nullptr;
+  int n = 0, cap = 0;
+  void add(const Sess &x) { if (n < cap) v[n++] = x; }
+};
+
+static uint32_t lowerT(const Store *s, time_t t) {   // pierwszy wpis z czasem >= t
+  uint32_t lo = 0, hi = s->n;
+  while (lo < hi) { const uint32_t m = (lo + hi) / 2; if (s->e[m].t < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+static time_t autoFeed(const Entry &e) {   // karmienie, z ktorego pochodzi szacunek
+  return e.type == ET_SLEEP_START ? e.t - AUTO_SLEEP_AFTER_MIN * 60 : e.t + AUTO_WAKE_BEFORE_MIN * 60;
+}
+static bool manualIn(const Store *s, uint8_t type, time_t a, time_t b) {
+  for (uint32_t i = lowerT(s, a); i < s->n && s->e[i].t <= b; ++i) if (s->e[i].type == type && !s->e[i].flags) return true;
+  return false;
+}
+// Czy w (a, b] jest inne karmienie z szacunkiem (jego SEN_STOP lezy 30 min wczesniej, a SEN_START 60 min pozniej).
+static bool autoFeedIn(const Store *s, time_t a, time_t b) {
+  for (uint32_t i = lowerT(s, a - AUTO_WAKE_BEFORE_MIN * 60); i < s->n && s->e[i].t <= b + AUTO_SLEEP_AFTER_MIN * 60; ++i) {
+    const Entry &e = s->e[i];
+    if (e.flags != ES_AUTO || (e.type != ET_SLEEP_START && e.type != ET_SLEEP_STOP)) continue;
+    const time_t f = autoFeed(e);
+    if (f > a && f <= b) return true;
+  }
+  return false;
+}
+
+static void rowSessions(const Store *s, time_t now, time_t from, SessList &out) {
+  const time_t limit = now + 60;
+  time_t open = 0;
+  bool openAuto = false;
+  auto close = [&](time_t stop, bool autoStop) {
+    const long min = static_cast<long>((stop - open) / 60);
+    const bool est = openAuto || autoStop;
+    if (min >= 1 && min <= SLEEP_MAX_SESSION_MIN && !(openAuto && autoStop && min < AUTO_MIN_SLEEP_MIN))
+      out.add({open, stop, static_cast<uint8_t>(est ? 0 : 1), false, est ? static_cast<int32_t>(stop - open) : 0});
+    open = 0;
+  };
+  // Karmienie konczy trwajacy sen. Szacowany SEN_STOP lezy 30 min przed swoim karmieniem, wiec karmienia
+  // czekaja w krotkiej kolejce na swoja chwile (w 30 min miesci sie ich najwyzej kilka).
+  time_t feedQ[8];
+  int fq = 0;
+  auto passFeed = [&](time_t upTo) {
+    int k = 0;
+    for (; k < fq && feedQ[k] <= upTo; ++k) if (open && open < feedQ[k]) close(feedQ[k], true);
+    if (k) { memmove(feedQ, feedQ + k, (fq - k) * sizeof(time_t)); fq -= k; }
+  };
+  for (uint32_t i = lowerT(s, from); i < s->n; ++i) {
+    const Entry &e = s->e[i];
+    if (e.t > limit) break;
+    if (e.type != ET_SLEEP_START && e.type != ET_SLEEP_STOP) continue;
+    if (e.flags == ES_SKIP) continue;
+    passFeed(e.t - 1);
+    if (e.flags == ES_AUTO) {
+      const time_t f = autoFeed(e);
+      if (e.type == ET_SLEEP_START) {
+        if (open || manualIn(s, ET_SLEEP_START, f + 1, e.t) || autoFeedIn(s, f, e.t + AUTO_WAKE_BEFORE_MIN * 60)) continue;
+        open = e.t; openAuto = true;
+      } else {
+        if (open && !manualIn(s, ET_SLEEP_STOP, e.t, f)) close(e.t, true);
+        if (f <= limit && fq < 8 && (fq == 0 || feedQ[fq - 1] != f)) feedQ[fq++] = f;
+      }
+    } else if (e.type == ET_SLEEP_START) {
+      open = e.t; openAuto = false;
+    } else if (open) {
+      close(e.t, false);
+    }
+  }
+  passFeed(limit);
+  if (open) {
+    const long min = static_cast<long>((now - open) / 60);
+    if (min >= 0 && min <= SLEEP_MAX_SESSION_MIN)
+      out.add({open, now > open ? now : open, static_cast<uint8_t>(openAuto ? 0 : 1), true, openAuto && now > open ? static_cast<int32_t>(now - open) : 0});
+  }
+}
+
+// Naklada noce z kamery na sesje z wpisow (jak Domain::applyCameraSleep).
+static void cameraSessions(const SessList &in, const CamSleep *cam, SessList &out) {
+  int i = 0;
+  for (int k = 0; cam && k < cam->n; ++k) {
+    const CamSleepNight &c = cam->night[k];
+    while (i < in.n && in.v[i].b <= c.placed) out.add(in.v[i++]);
+    Sess tail = {};
+    bool hasTail = false;
+    for (; i < in.n && in.v[i].a < c.end; ++i) {
+      const Sess &x = in.v[i];
+      const bool btn = x.src != 0;
+      if (btn && c.placed - x.a > 1800) out.add({x.a, c.placed, x.src, false, 0});
+      if (x.b - c.end >= 60 && (!c.known || (btn && x.b - c.end > 1800))) {
+        tail = {c.end, x.b, x.src, x.open, x.est ? static_cast<int32_t>(x.b - c.end) : 0};
+        hasTail = true;
+      }
+    }
+    for (int j = 0; j < c.n; ++j) {
+      Sess y = {c.from[j], c.to[j], 2, false, 0};
+      if (hasTail && j == c.n - 1 && y.b == c.end) { y.b = tail.b; y.open = tail.open; y.est = tail.est; hasTail = false; }
+      out.add(y);
+    }
+    if (hasTail) out.add(tail);
+  }
+  while (i < in.n) out.add(in.v[i++]);
+}
+
+static void sleepScan(const Store *s, const CamSleep *cam, time_t now, int todayDay, DayAgg *agg, SleepState &st) {
   st = SleepState();
   if (!s) return;
-  const time_t limit = now + 60;
-  const time_t winStart = now - static_cast<time_t>(WIN_DAYS + 1) * 86400;
-  time_t open = 0;
-  for (uint32_t i = 0; i < s->n; ++i) {
-    const Entry &e = s->e[i];
-    if (e.type != ET_SLEEP_START && e.type != ET_SLEEP_STOP) continue;
-    if (e.t > limit) break;   // posortowane: dalej tylko przyszlosc
-    if (e.type == ET_SLEEP_START) { open = e.t; continue; }
-    if (!open) continue;
-    const long dur = static_cast<long>((e.t - open) / 60);
-    if (dur >= 1 && dur <= SLEEP_MAX_SESSION_MIN && agg && e.t > winStart) accrueSleep(open, e.t, todayDay, agg);
-    st.lastWake = e.t;
-    open = 0;
-  }
-  if (open) {
-    const long dur = static_cast<long>((now - open) / 60);
-    if (dur >= 0 && dur <= SLEEP_MAX_SESSION_MIN) {
-      st.sleeping = true;
-      st.sleepStart = open;
-      if (agg && now > open) accrueSleep(open, now, todayDay, agg);
+  constexpr int CAP = 400;   // 17 dni po najwyzej ~20 sesji
+  static Sess *mem = nullptr;
+  if (!mem) mem = static_cast<Sess *>(storeAlloc(2 * CAP * sizeof(Sess)));
+  if (!mem) return;
+  const time_t from = now - static_cast<time_t>(WIN_DAYS + 2) * 86400;
+  SessList a, b;
+  a.v = mem; a.cap = CAP; b.v = mem + CAP; b.cap = CAP;
+  rowSessions(s, now, from, a);
+  cameraSessions(a, cam, b);
+  for (int i = 0; i < b.n; ++i) {
+    const Sess &x = b.v[i];
+    if (agg && x.b > x.a) {
+      const time_t mid = x.b - x.est;
+      if (mid > x.a) accrueSleep(x.a, mid, todayDay, agg, false);
+      if (x.est) accrueSleep(mid, x.b, todayDay, agg, true);
     }
+    st.estimated = x.est > 0 || x.src == 0;
+    if (x.open) { st.sleeping = true; st.sleepStart = x.a; }
+    else st.lastWake = x.b;
   }
 }
 
@@ -273,7 +389,7 @@ static void computeLive(const StatsInput &in, UiModel &m, int todayDay, const st
     m.nextFeedClock[0] = 0;
   }
   entryLine(m.lastFeedEntry, sizeof m.lastFeedEntry, lf, todayDay, false);
-  entryLine(m.lastBottleEntry, sizeof m.lastBottleEntry, lb, todayDay, true);
+  entryLine(m.lastBottleEntry, sizeof m.lastBottleEntry, lb, todayDay, true, bottleMl(s, lb));
   snprintf(m.lastBottleTxt, sizeof m.lastBottleTxt, "%.39s", m.lastBottleEntry);
 
   // Drzemka / okno czuwania.
@@ -288,9 +404,9 @@ static void computeLive(const StatsInput &in, UiModel &m, int todayDay, const st
     fmtClock(hm, sizeof hm, sl.sleepStart);
     if (m.sleepingMin >= 1) {
       fmtHm(d, sizeof d, m.sleepingMin);
-      snprintf(m.napLine, sizeof m.napLine, "Śpi od %s · %s", hm, d);
+      snprintf(m.napLine, sizeof m.napLine, "Śpi od %s%s · %s", sl.estimated ? "ok. " : "", hm, d);
     } else {
-      snprintf(m.napLine, sizeof m.napLine, "Śpi od %s", hm);
+      snprintf(m.napLine, sizeof m.napLine, "Śpi od %s%s", sl.estimated ? "ok. " : "", hm);
     }
     m.napState = 1;
   } else if (sl.lastWake > 0 && in.timeOk) {
@@ -333,6 +449,7 @@ static void computeLive(const StatsInput &in, UiModel &m, int todayDay, const st
   m.todayBath = t0.bath > 0;
   m.sleepTodayDay = t0.sleepDay;
   m.sleepTodayNight = t0.sleepNight;
+  m.sleepTodayEst = t0.sleepEst;
   const long ad = ageDays < 0 ? 0 : ageDays;
   m.sleepNeedNight = interpTable(ad, SLEEP_NEED_AGE_DAYS, SLEEP_NEED_NIGHT_MIN, SLEEP_NEED_COUNT);
   m.sleepNeedDay = interpTable(ad, SLEEP_NEED_AGE_DAYS, SLEEP_NEED_DAY_MIN, SLEEP_NEED_COUNT);
@@ -357,16 +474,16 @@ static void computeLive(const StatsInput &in, UiModel &m, int todayDay, const st
       m.hours[i].temp = w->next[i].temp;
     }
   } else {
-    snprintf(m.weatherDesc, sizeof m.weatherDesc, "%s", in.wifiOk ? "Czekam na dane pogody…" : "Brak połączenia Wi-Fi");
+    snprintf(m.weatherDesc, sizeof m.weatherDesc, "%s", !in.wifiOk ? "Brak połączenia Wi-Fi" : (w && w->stale) ? "Serwis pogody nie odpowiada" : "Czekam na dane pogody…");
     m.dress[0] = 0;
     for (int i = 0; i < 3; ++i) m.hours[i].has = false;
   }
 
   // Wskazowka dnia.
-  if (ageDays < 0) snprintf(m.tip, sizeof m.tip, "Rozwoj: oczekiwanie na prawidlowy czas");
+  if (ageDays < 0) snprintf(m.tip, sizeof m.tip, "Rozwój: oczekiwanie na prawidłowy czas");
   else if (ageDays >= DEVELOPMENT_TIP_COUNT)
-    snprintf(m.tip, sizeof m.tip, "Rozwoj po dniu %d: odkrywajcie swiat przez zabawe, ruch, rozmowe i bezpieczna bliskosc.", DEVELOPMENT_TIP_COUNT - 1);
-  else snprintf(m.tip, sizeof m.tip, "Dzien %ld: %s", ageDays, DEVELOPMENT_TIPS[ageDays]);
+    snprintf(m.tip, sizeof m.tip, "Rozwój po dniu %d: odkrywajcie świat przez zabawę, ruch, rozmowę i bezpieczną bliskość.", DEVELOPMENT_TIP_COUNT - 1);
+  else snprintf(m.tip, sizeof m.tip, "Dzień %ld: %s", ageDays, DEVELOPMENT_TIPS[ageDays]);
 }
 
 // ------------------------------------------------------------------ czesc "wykresy"
@@ -647,12 +764,14 @@ void statsCompute(const StatsInput &in, UiModel &m, bool charts, SleepState *sle
   static uint32_t cCrc = 0, cN = 0;
   static long cMin = -1;
   static int cDay = -1;
+  static int32_t cCam = 0;   // ostatnia noc z kamery (nowa noc -> przeliczenie)
+  const int32_t camKey = in.cam && in.cam->n ? in.cam->night[in.cam->n - 1].end + in.cam->n : 0;
   const long minute = static_cast<long>(in.now / 60);
   const uint32_t crc = in.store ? in.store->crc : 0, n = in.store ? in.store->n : 0;
-  if (in.store != cStore || crc != cCrc || n != cN || minute != cMin || todayDay != cDay) {
+  if (in.store != cStore || crc != cCrc || n != cN || minute != cMin || todayDay != cDay || camKey != cCam) {
     aggDays(in.store, todayDay, cAgg);
-    sleepScan(in.store, in.now, todayDay, cAgg, cSl);
-    cStore = in.store; cCrc = crc; cN = n; cMin = minute; cDay = todayDay;
+    sleepScan(in.store, in.cam, in.now, todayDay, cAgg, cSl);
+    cStore = in.store; cCrc = crc; cN = n; cMin = minute; cDay = todayDay; cCam = camKey;
   }
   DayAgg agg[WIN_DAYS];
   memcpy(agg, cAgg, sizeof agg);

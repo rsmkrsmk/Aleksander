@@ -9,6 +9,8 @@
 
 struct WeatherData {
   bool valid = false;
+  bool stale = false;      // sa dane, ale starsze niz WEATHER_MAX_AGE_S (nie pokazujemy ich)
+  time_t at = 0;           // kiedy pobrane (0 = nieznane)
   int tempNow = 0, feelsLike = 0, codeNow = 0, tempMinDay = 0, tempMaxDay = 0;
   struct { uint8_t hour, minute; int temp; bool has; } next[3] = {};
 };
@@ -16,6 +18,7 @@ struct WeatherData {
 // Stan snu potrzebny powiadomieniom o oknie drzemki.
 struct SleepState {
   bool sleeping = false;
+  bool estimated = false;  // stan wynika z szacunku (karmienie), nie z przycisku ani kamery
   time_t sleepStart = 0;   // poczatek trwajacego snu
   time_t lastWake = 0;     // koniec ostatniej sesji (poczatek okna czuwania)
   time_t napStart = 0, napEnd = 0;  // okno drzemki (gdy czuwa)
@@ -26,6 +29,7 @@ struct StatsInput {
   time_t now = 0;
   bool timeOk = false, wifiOk = false, night = false;
   const WeatherData *weather = nullptr;
+  const CamSleep *cam = nullptr;  // sen wg kamery (nullptr = brak)
 };
 
 // Wypelnia model. charts=false liczy tylko czesc "na zywo" (zegar, licznik, dzis,

@@ -22,6 +22,7 @@
 
 static Store *store = nullptr;
 static UiModel model;
+static CamSleep camSleep;
 static SleepState sleepState;
 static uint32_t chartsHash = 0;
 static uint32_t lastLvTick = 0;
@@ -81,6 +82,8 @@ static void computeModel(bool charts) {
   in.wifiOk = wifiOk();
   in.night = night;
   in.weather = &w;
+  hostCamSleep(camSleep);
+  in.cam = &camSleep;
   statsCompute(in, model, charts, &sleepState);
   hostCamNight(model.camLine, sizeof model.camLine, &model.camRating);
   hostCamDev(model.cam);
@@ -110,39 +113,39 @@ static void buildDiagText() {
   if (wifiOk()) snprintf(ip, sizeof ip, "%s", WiFi.localIP().toString().c_str());
   snprintf(diagText, sizeof diagText,
            "DANE Z PANELU WWW (tylko odczyt)\n"
-           "  wpisow: %u (%s), %u B\n"
+           "  wpisów: %u (%s), %u B\n"
            "  rewizja: lokalna %ld, zdalna %ld\n"
            "  sprawdzenie rewizji: %s (co %u s, %s)\n"
            "  ostatnie pobranie: %s\n"
-           "  nieudane pobrania z rzedu: %u\n"
-           "  ostatni blad: %s\n"
+           "  nieudane pobrania z rzędu: %u\n"
+           "  ostatni błąd: %s\n"
            "  powiadomienia o drzemce (z WWW): %s\n"
            "  ustawienia i noc z kamery: %s\n"
            "CACHE NA FLASHU\n"
-           "  zapisow: %u, ostatni: %s%s\n"
+           "  zapisów: %u, ostatni: %s%s\n"
            "OBRAZ\n"
-           "  poprawka kolejnosci buforow: %s\n"
-           "  klatki: %u, zaklocone: %u (naprawione: %u)\n"
-           "  spoznione VSYNC: %u, zapisy flasha: %u\n"
-           "  klatki LVGL: %u, rysowanie w wysw. buforze: %u\n"
-           "  klatka pozniej: %u (ost. min %u), czekanie>400ms: %u\n"
-           "  rysowanie ost. min: sr %u ms, maks %u ms\n"
-           "  zawiniecie %u ms po VSYNC, praca petli maks %u ms\n"
-           "SIEC\n"
+           "  poprawka kolejności buforów: %s\n"
+           "  klatki: %u, zakłócone: %u (naprawione: %u)\n"
+           "  spóźnione VSYNC: %u, zapisy flasha: %u\n"
+           "  klatki LVGL: %u, rysowanie w wyśw. buforze: %u\n"
+           "  klatka później: %u (ost. min %u), czekanie>400ms: %u\n"
+           "  rysowanie ost. min: śr. %u ms, maks %u ms\n"
+           "  zawinięcie %u ms po VSYNC, praca pętli maks %u ms\n"
+           "SIEĆ\n"
            "  Wi-Fi: %s, IP %s, %d dBm\n"
            "  czas NTP: %s\n"
            "  pogoda: %s (%s)\n"
-           "URZADZENIE\n"
+           "URZĄDZENIE\n"
            "  wersja %s (%s)\n"
            "  RAM wewn.: %u KB (min %u KB)\n"
            "  PSRAM wolny: %u KB\n"
            "  stos zadania sieci: %u B\n"
            "  CPU: %d %%, praca %ud %uh %umin\n"
-           "  uruchomien: %u, restartow watchdoga: %u\n"
+           "  uruchomień: %u, restartów watchdoga: %u\n"
            "  ostatni reset: %s",
            store ? (unsigned)store->n : 0u, h.fromCache ? "z cache" : (store ? "z WWW" : "brak"), (unsigned)h.csvBytes,
            h.revLocal, h.revRemote, a1, (unsigned)(h.pollMs / 1000), h.plainOk ? "HTTP" : "HTTPS", a2, (unsigned)h.downloadFails, hostErrorText(h.lastError),
-           hostSleepTelegramEnabled() ? "wlaczone" : "wylaczone", h.deviceApi ? "/api/device" : "/api/status",
+           hostSleepTelegramEnabled() ? "włączone" : "wyłączone", h.deviceApi ? "/api/device" : "/api/status",
            (unsigned)h.cacheWrites, a3, h.cachePending ? " (czeka zmiana)" : "",
            d.eofFix ? "aktywna" : "NIEAKTYWNA", (unsigned)d.frames, (unsigned)d.badFrames, (unsigned)d.parityFixes,
            (unsigned)d.lateVsyncs, (unsigned)d.flashWrites,
@@ -150,7 +153,7 @@ static void buildDiagText() {
            (unsigned)d.flushTimeouts, (unsigned)(d.renderAvgUs / 1000), (unsigned)(d.renderMaxUs / 1000),
            (unsigned)(d.wrapUs / 1000), (unsigned)(loopMaxLast / 1000),
            wifiStatusText(), ip, wifiOk() ? (int)WiFi.RSSI() : 0,
-           timeOk() ? "OK" : "brak", w.valid ? "OK" : "brak", wAge,
+           timeOk() ? "OK" : "brak", w.valid ? "OK" : w.stale ? "za stara, ukryta" : "brak", wAge,
            FW_VERSION, __DATE__,
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024), (unsigned)(diagMinFreeInternal() / 1024),
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)h.netStackFree,
@@ -345,13 +348,16 @@ void appLoop() {
   displayLogEvents();
 
   // Model: czesc "na zywo" co 1 s, wykresy po zmianie danych i co 60 s.
-  if (now - lastLiveMs >= 1000) {
-    lastLiveMs = now;
-    const bool charts = chartsDue || now - lastChartsMs >= 60000;
+  // 5.7.0: czas brany tutaj, a nie na poczatku petli - po showScreen() `now` bylo starsze niz lastChartsMs,
+  // roznica zawijala sie i wszystko liczylo sie drugi raz.
+  const uint32_t nowLive = millis();
+  if (nowLive - lastLiveMs >= 1000) {
+    lastLiveMs = nowLive;
+    const bool charts = chartsDue || nowLive - lastChartsMs >= 60000;
     computeModel(charts);
     bool changed = false;
     if (charts) {
-      lastChartsMs = now;
+      lastChartsMs = nowLive;
       chartsDue = false;
       const uint32_t h = statsChartsHash(model);
       changed = h != chartsHash;

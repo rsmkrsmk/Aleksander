@@ -17,13 +17,16 @@ const PAGES = ['start','diary','stats','weight','sleep'];
 const PAGE_TITLES = {start:'Leśny Dziennik',diary:'Dziennik',stats:'Statystyki',weight:'Waga',sleep:'Sen'};
 
 /* ---------- WHO / przyrost (jak w oryginale) ---------- */
-const WHO_P3=[2.5,3.4,4.4,5.1,5.6,6.1,6.4,6.7,6.9,7.1,7.4,7.6,7.7,7.9,8.1,8.3,8.4,8.6,8.8,8.9,9.1,9.2];
-const WHO_MED=[3.3,4.5,5.6,6.4,7.0,7.5,7.9,8.3,8.6,8.9,9.2,9.4,9.6,9.9,10.1,10.3,10.5,10.7,10.9,11.1,11.3,11.5];
-const WHO_P97=[4.3,5.7,7.0,7.9,8.6,9.2,9.7,10.2,10.5,10.9,11.2,11.5,11.8,12.1,12.4,12.7,12.9,13.2,13.5,13.7,14.0,14.3];
+/* 5.11.0: pasmo 3.–97. centyl liczone wprost z siatek WHO (chłopcy, metoda LMS, [L, M w kg, S] co miesiąc) — te same
+   liczby co centyl wagi (Insights.php) i urządzenie. Dawniej tabela była przeskalowana wagą urodzeniową,
+   przez co dolna granica wypadała o ok. 7% za nisko, a „w normie” mogło znaczyć 1. centyl. */
+const WHO_LMS=[[0.3487,3.3464,0.14602],[0.2297,4.4709,0.13395],[0.197,5.5675,0.12385],[0.1738,6.3762,0.11727],[0.1553,7.0023,0.11316],[0.1395,7.5105,0.1108],[0.1257,7.934,0.10958],[0.1134,8.297,0.10902],[0.1021,8.6151,0.10882],[0.0917,8.9014,0.10881],[0.082,9.1649,0.10891],[0.073,9.4122,0.10906],[0.0644,9.6479,0.10925],[0.0563,9.8749,0.10949],[0.0487,10.0953,0.10976],[0.0413,10.3108,0.11007],[0.0343,10.5228,0.11041],[0.0275,10.7319,0.11079],[0.0211,10.9385,0.11119],[0.0148,11.143,0.11164],[0.0087,11.3462,0.11211],[0.0029,11.5486,0.11261],[-0.0028,11.7504,0.11314],[-0.0083,11.9514,0.11369],[-0.0137,12.1515,0.11426]];
+const Z3=1.880794;
+function whoKg(z,day){const m=Math.max(0,day/30.4375),i=Math.min(WHO_LMS.length-1,Math.floor(m)),a=WHO_LMS[i],b=WHO_LMS[Math.min(WHO_LMS.length-1,i+1)],f=i>=WHO_LMS.length-1?0:m-i;
+  const L=a[0]+(b[0]-a[0])*f,M=a[1]+(b[1]-a[1])*f,S=a[2]+(b[2]-a[2])*f;return Math.abs(L)<1e-9?M*Math.exp(S*z):M*Math.pow(1+L*S*z,1/L)}
 const DISCHARGE_DAY=2, DISCHARGE_G=2850;
 const GAIN_P1_END=Math.round(3*30.4375), GAIN_P2_END=Math.round(6*30.4375);
-function whoInterpKg(tab,day){const m=day/30.4375;if(m<=0)return tab[0];if(m>=tab.length-1)return tab[tab.length-1];const i=Math.floor(m),f=m-i;return tab[i]+(tab[i+1]-tab[i])*f}
-function expectedWeightBand(day,birthG){const bw=birthG||3080;const scale=bw/(WHO_MED[0]*1000);return{min:Math.round(whoInterpKg(WHO_P3,day)*1000*scale),med:Math.round(whoInterpKg(WHO_MED,day)*1000*scale),max:Math.round(whoInterpKg(WHO_P97,day)*1000*scale)}}
+function expectedWeightBand(day){return{min:Math.round(whoKg(-Z3,day)*1000),med:Math.round(whoKg(0,day)*1000),max:Math.round(whoKg(Z3,day)*1000)}}
 function dischargeGainBand(day){if(day<DISCHARGE_DAY)return null;let lo=DISCHARGE_G,hi=DISCHARGE_G;for(let d=DISCHARGE_DAY;d<day;d++){if(d<GAIN_P1_END){lo+=25;hi+=30}else if(d<GAIN_P2_END){lo+=15;hi+=20}}return{lo,hi}}
 
 /* ---------- Pomocnicze ---------- */
@@ -51,6 +54,12 @@ function isoHM(iso){return(iso&&iso.length>=16)?iso.slice(11,16):''}
 
 /* C4 (5.5.0): kazde zapytanie ma limit czasu 15 s — zawieszone polaczenie nie blokuje odswiezania */
 let _entriesCache={};   // wpisy dni: {RRRR-MM-DD: {t, es}} (5.9.0: entriesForDates)
+function dropCaches(){_entriesCache={};_csvCache=null;_sleepCache=null;_ins=null}
+/* 5.11.0: numer rysowania widoku — gdy w czasie pobierania danych ktoś przełączy zakładkę, starsze rysowanie się wycofuje */
+const _seq={};
+function latest(name){const n=_seq[name]=(_seq[name]||0)+1;return()=>_seq[name]===n}
+/* 5.11.0: identyfikator zapisu — serwer nie doda drugi raz wpisu z tym samym kluczem (podwójne dotknięcie, ponowienie) */
+function saveKey(){return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10)}
 async function request(url,options){
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),(options&&options.timeout)||15000);
   let r;
@@ -60,7 +69,7 @@ async function request(url,options){
   let data={};
   try{data=await r.json()}catch(e){}
   if(!r.ok)throw new Error(data.message||'Błąd połączenia z serwerem');
-  if(options&&options.method&&options.method!=='GET')_entriesCache={};   // po zapisie dane dni są nieaktualne
+  if(options&&options.method&&options.method!=='GET')dropCaches();   // po zapisie dane dni, historia i sen są nieaktualne
   return data;
 }
 /* D2 (5.5.0): tekst z danych wstawiany do HTML zawsze kodowany */
@@ -240,10 +249,12 @@ function closeFormModal(){const p=$('mlPop');if(p)p.classList.add('hidden');stat
 function clearPanels(){MODALS.forEach(m=>{const el=$(m);if(el){el.classList.remove('open');el.setAttribute('aria-hidden','true')}});document.body.classList.remove('modal-open')}
 
 /* ---------- Motyw dzień/noc ---------- */
-function applyTheme(t){document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('lesny-theme',t)}catch(e){}}
+/* 5.11.0: zapamiętywany jest tylko wybór ręczny (wcześniej także automatyczny, więc po ponownym otwarciu motyw już się
+   nie zmieniał). Klucz jest nowy, bo stary „lesny-theme” zawiera też zapisy automatyczne. */
+function applyTheme(t,remember){document.documentElement.setAttribute('data-theme',t);if(remember)try{localStorage.setItem('lesny-motyw',t)}catch(e){}}
 let themeManual=false;
-(function initTheme(){let saved=null;try{saved=localStorage.getItem('lesny-theme')}catch(e){}if(saved){themeManual=true;applyTheme(saved)}})();
-$('themeToggle').addEventListener('click',()=>{themeManual=true;const cur=document.documentElement.getAttribute('data-theme');applyTheme(cur==='night'?'day':'night')});
+(function initTheme(){let saved=null;try{localStorage.removeItem('lesny-theme');saved=localStorage.getItem('lesny-motyw')}catch(e){}if(saved){themeManual=true;applyTheme(saved)}})();
+$('themeToggle').addEventListener('click',()=>{themeManual=true;const cur=document.documentElement.getAttribute('data-theme');applyTheme(cur==='night'?'day':'night',true)});
 
 /* ---------- Ikony wpisów ---------- */
 function entryIcon(type){
@@ -293,7 +304,7 @@ function render(data){
   setText('dsFeedsSub',lf?`ostatnie o ${lf}`:'brak wpisów');
   setText('dsMilkSub',lm?`butelka o ${lm}`:'brak butelek');
   const sleepTotal=(data.sleepDayMin||0)+(data.sleepNightMin||0);
-  setText('dsSleepSub',data.sleepInProgress?'śpi teraz':(sleepTotal>0?`razem ${Math.floor(sleepTotal/60)}h${sleepTotal%60?` ${sleepTotal%60}min`:''}`:'brak snu dziś'));
+  setText('dsSleepSub',data.sleepInProgress?(data.sleepSrc==='szacunek'?'śpi (szacunek)':'śpi teraz'):(sleepTotal>0?`razem ${Math.floor(sleepTotal/60)}h${sleepTotal%60?` ${sleepTotal%60}min`:''}`:'brak snu dziś'));
   // kąpiel: ostatnia + planowana następna (co bathIntervalDays dni)
   {
     const tile=$('dsBathTile');let big='brak',sub='zapisz pierwszą kąpiel',late=false;
@@ -339,7 +350,8 @@ function fillMini(timeId,descId,value,ago,bottle){
     const mlMatch=raw.match(/(\d+)\s*ml/i);
     const ml=mlMatch?`${mlMatch[1]} ml`:'';
     let kind='';
-    if(/MODYFIKOWANE/i.test(raw))kind='modyfikowane';
+    if(/MIESZANE/i.test(raw))kind='mieszane';
+    else if(/MODYFIKOWANE/i.test(raw))kind='modyfikowane';
     else if(/MATKI/i.test(raw))kind='matki';
     desc=[ml,kind].filter(Boolean).join(' · ');
   }
@@ -388,16 +400,17 @@ function renderCalendarPreview(days){
   const list=$('calendarList');
   if(list){
     list.replaceChildren();
-    days.forEach(day=>{const c=buildCalCard(day,()=>openDay(day.date,day.label));list.append(c);addMiniBar(c,day.date)});
+    const cards=days.map(day=>{const c=buildCalCard(day,()=>openDay(day.date,day.label));list.append(c);return c});
+    addMiniBars(cards,days.map(d=>d.date));
   }
 }
 /* Cache wpisów per data (TTL 30s) — mini-bary i inne widoki nie odpytują przy każdym pollingu. */
-function invalidateEntries(){_entriesCache={}}
+function invalidateEntries(){dropCaches()}
 /* 5.9.0: wpisy wielu dni jednym zapytaniem (/api/entries?dates=a,b,c) i wspólna pamięć dla całej strony.
    Pamięć czyści się po każdym zapisie (request z metodą innej niż GET) i po zmianie rewizji na hostingu. */
 let _entriesRev=null;
 async function entriesForDates(dates){
-  if(_entriesRev!==lastRev){_entriesCache={};_entriesRev=lastRev}
+  if(_entriesRev!==lastRev){dropCaches();_entriesRev=lastRev}
   const now=Date.now(),miss=[...new Set(dates)].filter(d=>{const c=_entriesCache[d];return !c||now-c.t>=30000});
   if(miss.length){
     let got=null;
@@ -411,30 +424,33 @@ async function entriesForDates(dates){
   return dates.map(d=>(_entriesCache[d]?_entriesCache[d].es:[]).slice());
 }
 async function entriesFor(date){return (await entriesForDates([date]))[0]}
-/* Mini oś doby w kafelku dnia — asynchronicznie, nie blokuje renderu. */
-async function addMiniBar(card,date){
-  let es=[];try{es=await entriesFor(date)}catch(e){return}
-  if(!es.length)return;
-  const bar=document.createElement('div');bar.className='cminibar';
-  let sStart=null;
-  es.forEach(e=>{if(e.type==='SEN_START'){sStart=toMin(e.time)}else if(e.type==='SEN_STOP'&&sStart!=null){const m2=toMin(e.time);if(m2!=null){const s=document.createElement('div');s.className='s';s.style.left=(sStart/1440*100)+'%';s.style.width=(Math.max(m2-sStart,5)/1440*100)+'%';bar.append(s)}sStart=null}});
-  es.forEach(e=>{const mins=toMin(e.time);if(mins==null)return;let cls=e.type==='KARMIENIE'?'feed':(e.type||'').startsWith('MLEKO')?'milk':(e.type==='PIELUCHA_MOKRA'||e.type==='PIELUCHA_BRUDNA')?'diaper':null;if(!cls)return;const m=document.createElement('div');m.className='m '+cls;m.style.left=(mins/1440*100)+'%';bar.append(m)});
-  card.append(bar);
+/* Mini osie doby w kafelkach dni — jedno zapytanie dla wszystkich dni, nie blokuje renderu. */
+async function addMiniBars(cards,dates){
+  let lists,ses;try{[lists,ses]=await Promise.all([entriesForDates(dates),loadSleep()])}catch(e){return}
+  cards.forEach((card,i)=>{
+    const es=lists[i],spans=sleepSpansForDate(ses,dates[i]);
+    if(!es.length&&!spans.length)return;
+    const bar=document.createElement('div');bar.className='cminibar';
+    drawSleepSpans(bar,spans,'s');
+    es.forEach(e=>{const mins=toMin(e.time);if(mins==null)return;let cls=e.type==='KARMIENIE'?'feed':(e.type||'').startsWith('MLEKO')?'milk':(e.type==='PIELUCHA_MOKRA'||e.type==='PIELUCHA_BRUDNA')?'diaper':null;if(!cls)return;const m=document.createElement('div');m.className='m '+cls;m.style.left=(mins/1440*100)+'%';bar.append(m)});
+    card.append(bar);
+  });
 }
+/* Paski snu na osi doby; szacunek (dopisany przy karmieniu) jaśniejszy, w paski. */
+function drawSleepSpans(host,spans,cls){
+  spans.forEach(x=>{const s=document.createElement('div');s.className=cls+(x.src==='s'?' est':'');s.style.left=(x.a/1440*100)+'%';s.style.width=(Math.max(x.b-x.a,4)/1440*100)+'%';s.title='Sen '+minHM(x.a)+'–'+minHM(x.b)+(x.src==='s'?' (szacunek)':x.src==='k'?' (kamera)':'');host.append(s)});
+}
+const minHM=m=>m>=1440?'24:00':`${pad(Math.floor(m/60))}:${pad(Math.round(m)%60)}`;
 
 /* ---------- Dayband ---------- */
 async function renderDayBand(){
   const band=$('dayband');if(!band)return;
-  let es=[];try{es=await entriesFor(isoDaysAgo(0))}catch(e){return}
+  const ok=latest('band'),today=isoDaysAgo(0);
+  let es=[],ses=[];try{[es,ses]=await Promise.all([entriesFor(today),loadSleep()])}catch(e){return}
+  if(!ok())return;
   band.replaceChildren();
-  const toMin=t=>{const p=(t||'').split(':');return p.length<2?null:(+p[0])*60+(+p[1])};
   const nowM=new Date().getHours()*60+new Date().getMinutes();
-  let sStart=null;
-  es.forEach(e=>{
-    if(e.type==='SEN_START'){sStart=toMin(e.time)}
-    else if(e.type==='SEN_STOP'&&sStart!=null){const m2=toMin(e.time);if(m2!=null){const sp=document.createElement('div');sp.className='db-sleep';sp.style.left=(sStart/1440*100)+'%';sp.style.width=(Math.max(m2-sStart,4)/1440*100)+'%';band.appendChild(sp)}sStart=null}
-  });
-  if(sStart!=null){const sp=document.createElement('div');sp.className='db-sleep';sp.style.left=(sStart/1440*100)+'%';sp.style.width=(Math.max(nowM-sStart,4)/1440*100)+'%';band.appendChild(sp)}
+  drawSleepSpans(band,sleepSpansForDate(ses,today),'db-sleep');
   es.forEach(e=>{const mins=toMin(e.time);if(mins==null)return;let cls=null;if(e.type==='KARMIENIE')cls='feed';else if((e.type||'').startsWith('MLEKO'))cls='milk';else if(e.type==='PIELUCHA_MOKRA'||e.type==='PIELUCHA_BRUDNA')cls='diaper';if(!cls)return;const m=document.createElement('div');m.className='db-mark '+cls;m.style.left=(mins/1440*100)+'%';m.title=e.time+' '+(e.label||e.type);band.appendChild(m)});
   const nw=document.createElement('div');nw.className='db-now';nw.style.left=(nowM/1440*100)+'%';band.appendChild(nw);
 }
@@ -452,9 +468,17 @@ function renderDiag(data){
   html+=row('Ostatnia waga',(data.lastWeightG||0)+' g');
   html+=row('Tryb',data.night?'nocny':'dzienny');
   html+=`<div class="dk">Powiadomienia snu (Telegram)</div><div class="dv"><label class="switch"><input type="checkbox" id="sleepTgChk" ${data.sleepTelegram?'checked':''}><span class="track2"></span></label></div>`;
+  html+=row('Kopie danych na serwerze',`<span id="bkInfo">${esc(state.bkInfo||'…')}</span>`);
   g.innerHTML=html;
   const chk=$('sleepTgChk');
   if(chk)chk.addEventListener('change',async()=>{try{await request('/api/setting',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({key:'sleepTelegram',value:chk.checked?'1':'0'})});toast('Zapisano ustawienie')}catch(e){toast(e.message,'err')}});
+}
+
+/* 5.11.0: codzienne kopie pliku danych (panel-data/kopie) — ile ich jest i z kiedy ostatnia */
+async function loadBackups(){
+  try{const b=await request('/api/data-backups');state.bkInfo=b.count?`${b.count} (z ${b.keep}), ostatnia ${dateLabel(b.last)}`:'pierwsza powstanie przy najbliższym zapisie'}
+  catch(e){state.bkInfo='—'}
+  setText('bkInfo',state.bkInfo);
 }
 
 /* ---------- 5.10.0: aktualizacja strony z GitHuba (Diagnostyka) ---------- */
@@ -531,20 +555,27 @@ function toMin(t){const p=(t||'').split(':');return p.length<2?null:(+p[0])*60+(
    WSPÓLNA OŚ CZASU (kreska + kropki) — główny sposób pokazywania wpisów.
    Karmienia = duże kropki (feed), butelki = mniejsze (milk), pieluchy/inne osobno,
    sen = pasmo. Pod karmieniem pokazujemy odstęp „po Xh Ymin". onChanged() po usunięciu.
+   5.11.0: pasma snu pochodzą z gotowych sesji (loadSleep): noc przez północ jest w obu dniach,
+   a przy paśmie widać źródło — kamera albo szacunek (bez podpisu = przyciski).
    ============================================================================ */
-function buildTimeline(entries, onChanged){
+function sleepBand(x){
+  const band=document.createElement('div');band.className='tl-sleepband'+(x.src==='s'?' est':'');
+  const from=hm(new Date(x.s)),to=hm(new Date(x.e)),min=Math.round((x.e-x.s)/60000);
+  const src=x.src==='k'?(x.est?'kamera, od 6:00 szacunek':'kamera'):x.src==='s'?'szacunek':'';
+  band.innerHTML=`<svg viewBox="0 0 24 24" fill="none"><path d="M20 14A8 8 0 0 1 10 4a7 7 0 1 0 10 10Z" fill="currentColor"/></svg>`+
+    (x.open?`Sen od ${from} · w toku`:`Sen ${from}–${to} · ${fmtGap(min)}`)+(x.before?' · od wczoraj':x.after&&!x.open?' · do rana':'')+(src?` <i class="tl-src">${src}</i>`:'');
+  return band;
+}
+function buildTimeline(entries, onChanged, spans){
   const wrap=document.createElement('div');wrap.className='tline';
-  if(!entries||!entries.length){const em=document.createElement('p');em.className='empty';em.textContent='Brak wpisów';return em}
-  // sekwencja pozycji w porządku wejścia (API jest chronologiczne); sen parujemy do pasm
-  let prevFeed=null,sStart=null;
+  spans=(spans||[]).slice();entries=entries||[];
+  if(!entries.length&&!spans.length){const em=document.createElement('p');em.className='empty';em.textContent='Brak wpisów';return em}
+  // wpisy po godzinie (API sortuje), a między nimi pasma snu w chwili zaśnięcia
+  let prevFeed=null;
+  const bandsUpTo=m=>{while(spans.length&&spans[0].a<=m)wrap.append(sleepBand(spans.shift().ses))};
   entries.forEach(e=>{
-    if(e.type==='SEN_START'){sStart=e.time;return}
-    if(e.type==='SEN_STOP'){
-      if(sStart!=null){const a=toMin(sStart),b=toMin(e.time);const band=document.createElement('div');band.className='tl-sleepband';
-        band.innerHTML=`<svg viewBox="0 0 24 24" fill="none"><path d="M20 14A8 8 0 0 1 10 4a7 7 0 1 0 10 10Z" fill="currentColor"/></svg>Sen ${esc(sStart)}–${esc(e.time)}${(a!=null&&b!=null&&b>a)?` · ${fmtGap(b-a)}`:''}`;
-        wrap.append(band);sStart=null}
-      return;
-    }
+    if(e.type==='SEN_START'||e.type==='SEN_STOP')return;
+    {const m=toMin(e.time);if(m!=null)bandsUpTo(m)}
     const [cls,icon]=entryIcon(e.type);
     const row=document.createElement('div');row.className='tl-row '+cls;
     // podtytuł + odstęp
@@ -559,11 +590,12 @@ function buildTimeline(entries, onChanged){
     else if(e.type==='PIELUCHA_BRUDNA'){sub='Pielucha brudna';}
     else if(e.type==='WITAMINA_D'){sub='Witamina D';}
     else if(e.type==='WAGA'){sub='Waga'+(e.ml?` · ${e.ml} g`:'');}
+    else if(e.type==='KAPIEL'){sub='Kąpiel dziecka';}
     else sub=e.label||e.type;
     // odstęp od poprzedniego karmienia (tylko dla karmień)
     let gapHtml='';
     if(e.type==='KARMIENIE'){const m=toMin(e.time);if(prevFeed!=null&&m!=null&&m>prevFeed)gapHtml=`<span class="tl-gap">po ${fmtGap(m-prevFeed)}</span>`;if(m!=null)prevFeed=m}
-    const title=e.type==='KARMIENIE'?'Karmienie':((e.type||'').startsWith('MLEKO')?(e.label||'Butelka'):(e.type==='ODCIAGANIE'?'Odciąganie':(e.type==='PIELUCHA_MOKRA'?'Pielucha':(e.type==='PIELUCHA_BRUDNA'?'Pielucha':(e.type==='WITAMINA_D'?'Witamina D':(e.type==='WAGA'?'Waga':(e.label||e.type)))))));
+    const title=e.type==='KARMIENIE'?'Karmienie':((e.type||'').startsWith('MLEKO')?(e.label||'Butelka'):(e.type==='ODCIAGANIE'?'Odciąganie':(e.type==='PIELUCHA_MOKRA'?'Pielucha':(e.type==='PIELUCHA_BRUDNA'?'Pielucha':(e.type==='WITAMINA_D'?'Witamina D':(e.type==='WAGA'?'Waga':(e.type==='KAPIEL'?'Kąpiel':(e.label||e.type))))))));
     const editBtn=(e.type==='KARMIENIE')
       ? `<button class="tl-edit" title="Edytuj karmienie"><svg viewBox="0 0 24 24" fill="none"><path d="M4 20h4l10-10-4-4L4 16v4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.8"/></svg></button>`
       : '';
@@ -592,8 +624,7 @@ function buildTimeline(entries, onChanged){
     });
     wrap.append(row);
   });
-  // sen w toku (otwarty start bez stop)
-  if(sStart!=null){const band=document.createElement('div');band.className='tl-sleepband';band.innerHTML=`<svg viewBox="0 0 24 24" fill="none"><path d="M20 14A8 8 0 0 1 10 4a7 7 0 1 0 10 10Z" fill="currentColor"/></svg>Sen od ${esc(sStart)} · w toku`;wrap.append(band)}
+  bandsUpTo(1441);
   return wrap;
 }
 
@@ -603,14 +634,16 @@ async function openDay(date,label){
   const dd=$('diaryDetail');if(dd){dd.classList.remove('hidden');dd.scrollIntoView({behavior:'smooth',block:'start'})}
   const list=$('detailList');list.replaceChildren();
   const sk=document.createElement('div');sk.className='skeleton';sk.style.height='120px';list.append(sk);
-  let entries=[];
-  try{entries=await entriesFor(date)}
-  catch(e){setText('detailList',e.message);return}
+  const ok=latest('day');
+  let entries=[],ses=[];
+  try{[entries,ses]=await Promise.all([entriesFor(date),loadSleep()])}
+  catch(e){if(ok())setText('detailList',e.message);return}
+  if(!ok())return;
   list.replaceChildren();
 
   // agregacja dnia
   let feeds=0,milkMl=0,mother=0,modif=0,wet=0,dirty=0,pump=0,vit=false,baths=0;
-  const sleeps=[];let sStart=null;
+  const spans=sleepSpansForDate(ses,date),per=sleepPerDay(ses)[date]||{day:0,night:0,naps:0};
   entries.forEach(e=>{
     if(e.type==='KARMIENIE')feeds++;
     else if((e.type||'').startsWith('MLEKO')){milkMl+=e.ml||0;if(e.type==='MLEKO_MATKI')mother+=e.ml||0;else if(e.type==='MLEKO_MODYFIKOWANE')modif+=e.ml||0}
@@ -620,8 +653,6 @@ async function openDay(date,label){
     else if(e.type==='WITAMINA_D')vit=true;
     else if(e.type==='KAPIEL')baths++;
   });
-  {const ses=sleepSessions(await loadCsvRows(),Date.now());sleepSpansForDate(ses,date).forEach(x=>sleeps.push([x.a,x.b]))}
-  // Sen w toku (SEN_START bez STOP): dla dnia dzisiejszego domykamy "do teraz" — spójnie z paskiem na home.
   const p=(date||'').split('-');const dObj=new Date(+p[0],(+p[1]||1)-1,+p[2]||1);
   const dowName=Number.isNaN(dObj.getTime())?'':DOW[dObj.getDay()];
 
@@ -637,28 +668,32 @@ async function openDay(date,label){
     cell('feed',feeds,'karmień')+
     cell('milk',milkMl,'ml mleka')+
     cell('diaper',(wet+dirty),'pieluchy')+
-    cell('sleep',sleeps.length,'drzemki')+
+    cell('sleep',per.naps,'drzemki')+
     (baths?cell('bath',baths,'kąpiel'):'');
   list.append(bento);
 
   // łuk doby (pasma snu + znaczniki)
   const arc=document.createElement('div');arc.className='day-arc';
-  sleeps.forEach(([a,b])=>{const s=document.createElement('div');s.className='db-sleep';s.style.left=(a/1440*100)+'%';s.style.width=(Math.max(b-a,5)/1440*100)+'%';arc.append(s)});
+  drawSleepSpans(arc,spans,'db-sleep');
   entries.forEach(e=>{const mins=toMin(e.time);if(mins==null)return;let cls=e.type==='KARMIENIE'?'feed':(e.type||'').startsWith('MLEKO')?'milk':(e.type==='PIELUCHA_MOKRA'||e.type==='PIELUCHA_BRUDNA')?'diaper':null;if(!cls)return;const m=document.createElement('div');m.className='db-mark '+cls;m.style.left=(mins/1440*100)+'%';arc.append(m)});
   list.append(arc);
 
   // OŚ CZASU — kreska + kropki (główny widok wpisów)
   const tlTitle=document.createElement('div');tlTitle.className='tl-title';tlTitle.textContent='Oś czasu dnia';list.append(tlTitle);
-  list.append(buildTimeline(entries,()=>openDay(state.activeDay,state.detailLabel)));
+  list.append(buildTimeline(entries,()=>openDay(state.activeDay,state.detailLabel),spans));
 }
 
 /* ---------- Podsumowanie (2 dni + starsze) ---------- */
 async function renderSummary(){
-  const root=$('summaryList');root.replaceChildren();
+  const root=$('summaryList'),ok=latest('summary');root.replaceChildren();
   const sk=document.createElement('div');sk.className='skeleton';sk.style.height='80px';root.append(sk);
   const cal=state.data&&state.data.calendar?state.data.calendar:[];
   const days=[cal[0],cal[1]].filter(Boolean);
-  let lists;try{lists=(await entriesForDates(days.map(d=>d.date))).map(es=>({entries:es}))}catch(e){root.replaceChildren();setText('summaryList',e.message);return}
+  const older=[];for(let k=2;k<2+(state.summaryExtra||0);k++)older.push(isoDaysAgo(k));
+  let lists,ses,oldLists;
+  try{const all=await Promise.all([entriesForDates(days.map(d=>d.date).concat(older)),loadSleep()]);ses=all[1];lists=all[0].slice(0,days.length).map(es=>({entries:es}));oldLists=all[0].slice(days.length)}
+  catch(e){if(ok()){root.replaceChildren();setText('summaryList',e.message)}return}
+  if(!ok())return;
   root.replaceChildren();
   const dayStatLine=es=>{let f=0,ml=0;es.forEach(e=>{if(e.type==='KARMIENIE')f++;else if((e.type||'').startsWith('MLEKO'))ml+=e.ml||0});return `${f} karmień · ${ml} ml`};
   days.forEach((d,i)=>{
@@ -667,18 +702,16 @@ async function renderSummary(){
     const h=document.createElement('div');h.className='dbh';
     h.innerHTML=`<span class="t">${(i===0?'Dzisiaj':'Wczoraj')} · ${dateLabel(d.date).slice(0,5)}</span><span class="s">${dayStatLine(es)}</span>`;
     block.append(h);
-    block.append(buildTimeline(es,()=>renderSummary()));
+    block.append(buildTimeline(es,()=>renderSummary(),sleepSpansForDate(ses,d.date)));
     root.append(block);
   });
-  for(let k=2;k<2+(state.summaryExtra||0);k++){
-    const ds=isoDaysAgo(k);
-    try{const es=await entriesFor(ds);
-      const block=document.createElement('div');block.className='day-block';
-      const h=document.createElement('div');h.className='dbh';
-      h.innerHTML=`<span class="t">${dateLabel(ds).slice(0,5)}</span><span class="s">${dayStatLine(es)}</span>`;
-      block.append(h);block.append(buildTimeline(es,()=>renderSummary()));root.append(block);
-    }catch(e){}
-  }
+  older.forEach((ds,i)=>{
+    const es=oldLists[i]||[];
+    const block=document.createElement('div');block.className='day-block';
+    const h=document.createElement('div');h.className='dbh';
+    h.innerHTML=`<span class="t">${dateLabel(ds).slice(0,5)}</span><span class="s">${dayStatLine(es)}</span>`;
+    block.append(h);block.append(buildTimeline(es,()=>renderSummary(),sleepSpansForDate(ses,ds)));root.append(block);
+  });
   const more=document.createElement('button');more.className='btn ghost';more.textContent='＋ Wczytaj starsze dni';more.style.marginTop='4px';
   more.addEventListener('click',()=>{state.summaryExtra=(state.summaryExtra||0)+7;renderSummary()});root.append(more);
 }
@@ -714,8 +747,9 @@ function renderChart(cal){
 }
 /* Odstępy karmień dziś — renderowane w widoku "Wykresy". */
 async function renderGaps(){
-  const gapHost=$('gapChart');if(!gapHost)return;gapHost.replaceChildren();
+  const gapHost=$('gapChart'),ok=latest('gaps');if(!gapHost)return;
   let today=[];try{today=await entriesFor(isoDaysAgo(0))}catch(e){}
+  if(!ok())return;gapHost.replaceChildren();
   const feeds=today.filter(e=>e.type==='KARMIENIE').map(e=>e.time).filter(Boolean).sort();
   if(feeds.length<2){const p=document.createElement('p');p.className='empty';p.textContent=feeds.length?'Tylko jedno karmienie dziś.':'Brak karmień dziś.';gapHost.append(p);setText('gapSummary','');return}
   let gaps=[],maxGap=0;for(let i=1;i<feeds.length;i++){const g=toMin(feeds[i])-toMin(feeds[i-1]);gaps.push({from:feeds[i-1],to:feeds[i],min:g});if(g>maxGap)maxGap=g}
@@ -726,11 +760,12 @@ async function renderGaps(){
 
 /* Rytm — 3 dni: wizualne porównanie + szczegółowa oś każdego dnia. */
 async function renderAnalysis(){
-  const rh=$('rhythm3');if(rh)rh.replaceChildren();
+  const ok=latest('rhythm'),rh=$('rhythm3');if(rh)rh.replaceChildren();
   const cmp=$('rhythmCompare');if(cmp)cmp.replaceChildren();
   const cal=(state.data&&state.data.calendar)||[];const days=cal.slice(0,3);
   if(!days.length){if(rh){const p=document.createElement('p');p.className='empty';p.textContent='Brak danych.';rh.append(p)}return}
   let lists=[];try{lists=await entriesForDates(days.map(d=>d.date))}catch(e){lists=days.map(()=>[])}
+  if(!ok())return;
 
   // Metryki per dzień
   const dayLabels=['Dziś','Wczoraj','2 dni temu'];
@@ -796,8 +831,9 @@ async function renderAnalysis(){
 
 
 /* ============================================================================
-   SEN — jedna, spójna logika (sesje chronologiczne) dla statystyk, historii,
-   szczegółów dnia i pocztówki. Wpisy sortujemy po czasie (CSV może mieć je poza
+   SEN — od 5.11.0 gotowe sesje z serwera (/api/sleep-sessions, Domain::sleepSessions):
+   noce z kamery przed przyciskami, przyciski przed szacunkiem z karmień. Te same liczby co status,
+   raporty i mail. sleepSessions() niżej to zapas dla starszego silnika bez tego adresu: Wpisy sortujemy po czasie (CSV może mieć je poza
    kolejnością), STOP bez START ignorujemy, powtórzony START zastępuje poprzedni,
    a sesje dłuższe niż 14 h (zapomniany STOP) odrzucamy — dzięki temu doba nigdy
    nie ma więcej niż 24 h snu. Sesja nocna przechodzi przez północ i jest dzielona
@@ -821,7 +857,18 @@ function sleepSessions(rows,nowMs){
   if(open!=null&&nowMs!=null){const m=(nowMs-open)/60000;if(m>=1&&m<=SLEEP_MAX_MIN)out.push({s:open,e:nowMs,open:true})}
   return out;
 }
-/* Minuty snu per doba kalendarzowa: {iso:{day,night,naps}} (dzień = 7–21, noc = 21–7). */
+let _sleepCache=null;   // {t, ses}
+async function loadSleep(){
+  if(_sleepCache&&Date.now()-_sleepCache.t<60000)return _sleepCache.p;
+  const p=(async()=>{
+    try{const r=await request('/api/sleep-sessions?days=400');
+      if(r&&Array.isArray(r.sessions))return r.sessions.map(x=>({s:x[0]*1000,e:x[4]?Date.now():x[1]*1000,src:x[2],est:x[3]||0,open:!!x[4]}))}catch(e){}
+    return sleepSessions(await loadCsvRows(),Date.now());
+  })();
+  _sleepCache={t:Date.now(),p};
+  return p;
+}
+/* Minuty snu per doba kalendarzowa: {iso:{day,night,naps}} (dzień = 7–21, noc = 21–7). Noc z kamery to nie drzemka. */
 function sleepPerDay(sessions){
   const ms={};
   sessions.forEach(x=>{
@@ -835,17 +882,19 @@ function sleepPerDay(sessions){
       cur=end;
     }
     const sh=new Date(x.s).getHours();
-    if(!(sh>=21||sh<7)){const k=isoLocal(new Date(x.s));const o=ms[k]||(ms[k]={day:0,night:0,naps:0});o.naps++}
+    if(!(sh>=21||sh<7)&&x.src!=='k'){const k=isoLocal(new Date(x.s));const o=ms[k]||(ms[k]={day:0,night:0,naps:0});o.naps++}
   });
   const out={};
   Object.keys(ms).forEach(k=>{out[k]={day:Math.round(ms[k].day/60000),night:Math.round(ms[k].night/60000),naps:ms[k].naps}});
   return out;
 }
-/* Fragmenty sesji przycięte do jednej doby: [{a,b,open}] w minutach od północy. */
+/* Fragmenty sesji przycięte do jednej doby: [{a,b,open,src,ses}] w minutach od północy; ses = cała sesja (do podpisu). */
 function sleepSpansForDate(sessions,date){
   const p=(date||'').split('-');if(p.length<3)return [];
-  const d0=new Date(+p[0],+p[1]-1,+p[2]).getTime(),d1=new Date(+p[0],+p[1]-1,+p[2]+1).getTime();
-  return sessions.filter(x=>x.e>d0&&x.s<d1).map(x=>({a:Math.round((Math.max(x.s,d0)-d0)/60000),b:Math.round((Math.min(x.e,d1)-d0)/60000),open:!!x.open})).filter(x=>x.b>x.a);
+  const d0=new Date(+p[0],+p[1]-1,+p[2]).getTime(),d1=new Date(+p[0],+p[1]-1,+p[2]+1).getTime(),out=[];
+  const put=(x,s,e,src)=>{const a=Math.round((Math.max(s,d0)-d0)/60000),b=Math.min(1440,Math.round((Math.min(e,d1)-d0)/60000));if(b>a)out.push({a,b,open:!!x.open,src,ses:Object.assign({},x,{before:x.s<d0,after:x.e>d1})})};
+  sessions.filter(x=>x.e>d0&&x.s<d1).forEach(x=>put(x,x.s,x.e,x.src));
+  return out;
 }
 /* SEN NOCNY wg karmień: dla każdej nocy najdłuższy odstęp między karmieniami, który zaczyna się
    ostatnim karmieniem wieczornym (17:00–19:59) i kończy pierwszym karmieniem w nocy/nad ranem
@@ -877,9 +926,10 @@ function nightSleepSeries(rows,lastNights){
 const hm=d=>`${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const fmtHM=m=>{const h=Math.floor(m/60),mm=m%60;return h?`${h} h ${pad(mm)} min`:`${mm} min`};
 async function renderNightSleep(){
-  const host=$('nightSleepChart');if(!host)return;host.replaceChildren();
-  const note=$('nightSleepNote');if(note)note.replaceChildren();
+  const host=$('nightSleepChart'),ok=latest('nights');if(!host)return;
+  const note=$('nightSleepNote');
   const rows=await loadCsvRows();
+  if(!ok())return;host.replaceChildren();if(note)note.replaceChildren();
   const ser=nightSleepSeries(rows,14);
   const vals=ser.filter(x=>x.min!=null);
   if(!vals.length){host.append(bcalElem('p','empty','Za mało danych: potrzebne ostatnie karmienie między 17 a 20 i pierwsze karmienie po północy.'));return}
@@ -911,11 +961,16 @@ async function renderNightSleep(){
 /* ============================================================================
    HISTORIA — agregacja z /export.csv (tydzień / miesiąc / rok)
    ============================================================================ */
-let _csvCache=null; // {t, rows:[{date,time,type,ml,l,p}]}
+let _csvCache=null; // {t, p: obietnica [{date,time,type,ml,l,p}]}
 async function loadCsvRows(){
-  if(_csvCache&&(Date.now()-_csvCache.t)<60000)return _csvCache.rows;
+  if(_csvCache&&(Date.now()-_csvCache.t)<60000)return _csvCache.p;
+  const p=fetchCsvRows();_csvCache={t:Date.now(),p};
+  p.then(r=>{if(!r.length)_csvCache=null});
+  return p;
+}
+async function fetchCsvRows(){
   let text='';
-  try{const r=await fetch('/export.csv');text=await r.text()}catch(e){return []}
+  try{const r=await fetch('/export.csv');if(!r.ok)return [];text=await r.text()}catch(e){return []}
   const rows=[];
   text.split(/\r?\n/).forEach((line,idx)=>{
     if(!line.trim())return;
@@ -925,11 +980,10 @@ async function loadCsvRows(){
     if(!date||!type)return;
     rows.push({date:(date||'').trim(),time:(time||'').trim(),type:(type||'').trim(),ml:parseInt(ml,10)||0,l:parseInt(l,10)||0,p:parseInt(p,10)||0});
   });
-  _csvCache={t:Date.now(),rows};
   return rows;
 }
 /* Agreguje wiersze CSV do mapy per-dzień z metrykami. */
-function aggregateByDay(rows){
+function aggregateByDay(rows,ses){
   const days={};
   const get=d=>days[d]||(days[d]={feeds:0,milkMl:0,motherMl:0,modMl:0,mixMl:0,wet:0,dirty:0,pump:0,vitD:0,sleepMin:0,weightG:0,baths:0,_sleepStart:null});
   rows.forEach(r=>{
@@ -944,22 +998,23 @@ function aggregateByDay(rows){
       case 'PIELUCHA_BRUDNA':d.dirty++;break;
       case 'ODCIAGANIE':d.pump+=r.ml;break;
       case 'WITAMINA_D':d.vitD++;break;
-      case 'WAGA':d.weightG=r.ml;break;
+      case 'WAGA':if(r.time>=(d._wt||'')){d._wt=r.time;d.weightG=r.ml}break;
       case 'KAPIEL':d.baths++;break;
     }
   });
-  const spd=sleepPerDay(sleepSessions(rows,Date.now()));
+  const spd=sleepPerDay(ses);
   Object.keys(spd).forEach(k=>{get(k).sleepMin=spd[k].day+spd[k].night});
   return days;
 }
 const MONTHS_PL=['sty','lut','mar','kwi','maj','cze','lip','sie','wrz','paź','lis','gru'];
 
 async function renderHistory(period){
-  const host=$('historyBody');if(!host)return;
+  const host=$('historyBody'),ok=latest('history');if(!host)return;
   host.replaceChildren();
   const sk=document.createElement('div');sk.className='skeleton';sk.style.height='160px';host.append(sk);
-  const rows=await loadCsvRows();
-  const byDay=aggregateByDay(rows);
+  const [rows,ses]=await Promise.all([loadCsvRows(),loadSleep()]);
+  if(!ok())return;
+  const byDay=aggregateByDay(rows,ses);
   const allDates=Object.keys(byDay).sort();
   host.replaceChildren();
   if(!allDates.length){const p=document.createElement('p');p.className='empty';p.textContent='Brak danych w historii.';host.append(p);return}
@@ -1011,6 +1066,7 @@ async function renderHistory(period){
   // --- WAGA w okresie ---
   try{
     const ws=await request('/api/weight-series');
+    if(!ok())return;
     if(ws&&ws.points&&ws.points.length){
       const pts=ws.points.slice().sort((a,b)=>a.day-b.day);
       const card=document.createElement('section');card.className='card';card.style.marginTop='16px';
@@ -1077,7 +1133,7 @@ function renderSleep(){
   const big=$('sleepBig'),bar=$('sleepBar'),bt=$('sleepBarText'),win=$('sleepWindow');
   bar.className='sleep-bar';
   const st=d.sleepState||'brak';
-  if(st==='spi'){big.textContent='Śpi'+(d.sleepSinceMin>=0?` · ${fmtDur(d.sleepSinceMin)}`:'');bar.classList.add('ok');bt.textContent='Sen w toku';win.textContent=''}
+  if(st==='spi'){big.textContent='Śpi'+(d.sleepSinceMin>=0?` · ${fmtDur(d.sleepSinceMin)}`:'');bar.classList.add('ok');bt.textContent=d.sleepSrc==='szacunek'?'Szacunek: sen od godziny po ostatnim karmieniu':'Sen w toku';win.textContent=''}
   else if(st==='czuwa'||st==='okno'||st==='przekroczone'){
     big.textContent='Czuwa'+(d.wakeSinceMin>=0?` · ${fmtDur(d.wakeSinceMin)}`:'');
     const s=isoHM(d.nextNapStartIso),e=isoHM(d.nextNapEndIso);
@@ -1092,7 +1148,8 @@ function renderSleep(){
     `<div class="bk">Drzemki</div><div class="bv">${d.napCount||0} (cel ~${d.napTarget||0})</div>`+
     `<div class="bk">Sen dzień</div><div class="bv ${dayOk}">${fmtDur(d.sleepDayMin)} / ${fmtDur(d.sleepNeedDayMin)}</div>`+
     `<div class="bk">Sen noc</div><div class="bv ${nightOk}">${fmtDur(d.sleepNightMin)} / ${fmtDur(d.sleepNeedNightMin)}</div>`+
-    `<div class="bk">Razem</div><div class="bv">${fmtDur((d.sleepDayMin||0)+(d.sleepNightMin||0))}</div>`;
+    `<div class="bk">Razem</div><div class="bv">${fmtDur((d.sleepDayMin||0)+(d.sleepNightMin||0))}</div>`+
+    (d.sleepEstMin>0?`<div class="bk">W tym szacunek z karmień</div><div class="bv">${fmtDur(d.sleepEstMin)}</div>`:'');
 }
 
 /* ============================================================================
@@ -1456,8 +1513,10 @@ async function saveWeight(){
   const grams=Number($('weightG').value)||0;const n=$('weightNotice');n.className='notice';
   if(grams<2000||grams>15000){n.className='notice error';n.textContent='Podaj wagę 2000–15000 g.';return}
   n.textContent='Zapisywanie…';
-  try{const r=await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type:'WAGA',ml:String(grams)})});n.className='notice ok';n.textContent=r.message||'Zapisano.';toast('Zapisano wagę');await refresh();refreshWeightCharts(true)}
+  await single('waga',document.querySelector('[data-action="w-save"]'),async()=>{
+  try{const r=await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type:'WAGA',ml:String(grams),key:saveKey()})});n.className='notice ok';n.textContent=r.message||'Zapisano.';toast('Zapisano wagę');await refresh();refreshWeightCharts(true)}
   catch(e){n.className='notice error';n.textContent=e.message}
+  });
 }
 /* ---------- Kąpiele: mini kalendarz (ostatnia + planowana co N dni) ---------- */
 const BCAL_MONTHS=['styczeń','luty','marzec','kwiecień','maj','czerwiec','lipiec','sierpień','wrzesień','październik','listopad','grudzień'];
@@ -1544,8 +1603,10 @@ async function saveBath(){
   const val=$('bathDate').value;const n=$('bathNotice');if(n){n.className='notice'}
   if(!val||!/^\d{4}-\d{2}-\d{2}$/.test(val)){if(n){n.className='notice error';n.textContent='Wybierz datę kąpieli.'}return}
   if(n)n.textContent='Zapisywanie…';
-  try{const r=await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type:'KAPIEL',when:val+'T12:00'})});if(n){n.className='notice ok';n.textContent=r.message||'Zapisano kąpiel.'}toast('Zapisano kąpiel');await refresh();setTimeout(()=>clearPanels(),600)}
+  await single('kapiel',document.querySelector('[data-action="bath-save"]'),async()=>{
+  try{const r=await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type:'KAPIEL',when:val+'T12:00',key:saveKey()})});if(n){n.className='notice ok';n.textContent=r.message||'Zapisano kąpiel.'}toast('Zapisano kąpiel');await refresh();setTimeout(()=>clearPanels(),600)}
   catch(e){if(n){n.className='notice error';n.textContent=e.message}}
+  });
 }
 async function renderWeightChart(data){if(data===undefined)data=await loadWeightSeries();
   const host=$('weightChart');host.replaceChildren();
@@ -1554,7 +1615,7 @@ async function renderWeightChart(data){if(data===undefined)data=await loadWeight
   const today=(state.data&&state.data.developmentDay>=0)?state.data.developmentDay:(pts.length?pts[pts.length-1].day:60);
   const maxDay=Math.max(today,pts.length?pts[pts.length-1].day:0,30);
   const W=440,H=250,padL=44,padR=14,padT=14,padB=28,plotW=W-padL-padR,plotH=H-padT-padB,step=Math.max(1,Math.round(maxDay/60));
-  const bandPts=[];for(let d=0;d<=maxDay;d+=step)bandPts.push(Object.assign({d},expectedWeightBand(d,birthG)));if(bandPts[bandPts.length-1].d!==maxDay)bandPts.push(Object.assign({d:maxDay},expectedWeightBand(maxDay,birthG)));
+  const bandPts=[];for(let d=0;d<=maxDay;d+=step)bandPts.push(Object.assign({d},expectedWeightBand(d)));if(bandPts[bandPts.length-1].d!==maxDay)bandPts.push(Object.assign({d:maxDay},expectedWeightBand(maxDay)));
   const gainPts=[];{const gEnd=Math.min(maxDay,GAIN_P2_END);for(let d=DISCHARGE_DAY;d<=gEnd;d+=step){const b=dischargeGainBand(d);if(b)gainPts.push({d,lo:b.lo,hi:b.hi})}if(gainPts.length&&gainPts[gainPts.length-1].d!==gEnd){const b=dischargeGainBand(gEnd);if(b)gainPts.push({d:gEnd,lo:b.lo,hi:b.hi})}}
   let maxG=0,minBand=1e9;bandPts.forEach(b=>{if(b.max>maxG)maxG=b.max;if(b.min<minBand)minBand=b.min});pts.forEach(p=>{if(p.g>maxG)maxG=p.g;if(p.g<minBand)minBand=p.g});gainPts.forEach(b=>{if(b.hi>maxG)maxG=b.hi;if(b.lo<minBand)minBand=b.lo});
   maxG=Math.ceil((maxG+300)/500)*500;const minG=Math.max(0,Math.floor((minBand-300)/500)*500);
@@ -1572,8 +1633,8 @@ async function renderWeightChart(data){if(data===undefined)data=await loadWeight
     try{const len=pl.getTotalLength?pl.getTotalLength():600;pl.style.strokeDasharray=len;pl.style.strokeDashoffset=len;pl.getBoundingClientRect();pl.style.transition='stroke-dashoffset 1s ease';pl.style.strokeDashoffset=0}catch(e){}
     pts.forEach(p=>{const c=svgEl('circle',{class:'act-dot',cx:x(p.day),cy:y(p.g),r:3.6});const ti=svgEl('title',{});ti.textContent=`dzień ${p.day}: ${p.g} g`;c.append(ti);svg.append(c)})}
   host.append(svg);
-  if(pts.length){const last=pts[pts.length-1],b=expectedWeightBand(last.day,birthG),diff=last.g-b.med;let stan=last.g<b.min?'poniżej normy':last.g>b.max?'powyżej normy':'w normie';
-    setText('weightNote',`Ostatni pomiar: ${last.g} g (dzień ${last.day}). Zakres WHO: ${b.min}–${b.max} g (mediana ${b.med} g, ${diff>=0?'+':''}${diff} g). Status: ${stan}.`)}
+  if(pts.length){const last=pts[pts.length-1],b=expectedWeightBand(last.day),diff=last.g-b.med;const stan=last.g<b.min?'poniżej 3. centyla — warto omówić z pediatrą':last.g>b.max?'powyżej 97. centyla — warto omówić z pediatrą':'w tym zakresie';
+    setText('weightNote',`Ostatni pomiar: ${last.g} g (dzień ${last.day}). Zakres WHO od 3. do 97. centyla: ${b.min}–${b.max} g (mediana ${b.med} g, ${diff>=0?'+':''}${diff} g). Waga jest ${stan}.`)}
   else setText('weightNote','Brak pomiarów. Dodaj pierwszy — pojawi się na tle oczekiwanego zakresu WHO.');
 }
 
@@ -1595,15 +1656,17 @@ function wgClass(val,band){
   return val<band.lo?'low':(val>band.hi?'high':'ok');
 }
 async function loadWeightSeries(){try{return await request('/api/weight-series')}catch(e){return null}}
-/* Odswiezanie strony wagi: przy wejsciu, po zapisie i w petli co 10 s — wykresy rysowane od nowa
-   tylko gdy zmienily sie pomiary albo dzien (nowy tydzien zycia). */
+/* Odswiezanie strony wagi: przy wejsciu, po zapisie i gdy na hostingu zmieni sie dziennik (5.11.0: bez pytania co 10 s) —
+   wykresy rysowane od nowa tylko gdy zmienily sie pomiary albo dzien (nowy tydzien zycia). */
 async function refreshWeightCharts(force){
+  const at=`${lastRev}|${isoDaysAgo(0)}`;
+  if(!force&&state.weightSig&&state.weightAt===at)return;
   const d=await loadWeightSeries();if(!d)return;
   const sig=JSON.stringify([d.points,d.weeks,d.today]);
-  if(!force&&sig===state.weightSig)return;
+  if(!force&&sig===state.weightSig){state.weightAt=at;return}
   /* sygnature zapamietujemy dopiero PO udanym rysowaniu — blad nie blokuje kolejnej proby */
   state.weightSig=null;
-  try{await renderWeightChart(d);await renderGainChart(d);renderCentile(force);state.weightSig=sig}
+  try{await renderWeightChart(d);await renderGainChart(d);renderCentile(force);state.weightSig=sig;state.weightAt=at}
   catch(e){console.error('wykres wagi',e)}
 }
 /* ============================================================================
@@ -1612,8 +1675,10 @@ async function refreshWeightCharts(force){
    ============================================================================ */
 let _ins=null;
 async function loadInsights(force){
-  if(!force&&_ins&&Date.now()-_ins.t<60000)return _ins.d;
-  const d=await request('/api/insights');_ins={t:Date.now(),d};return d;
+  if(!force&&_ins&&Date.now()-_ins.t<60000)return _ins.p;
+  const p=request('/api/insights');const c=_ins={t:Date.now(),p};
+  p.catch(()=>{if(_ins===c)_ins=null});
+  return p;
 }
 const insDm=s=>s?`${s.slice(8,10)}.${s.slice(5,7)}`:'';
 const clockBed=m=>{const t=((720+m)%1440+1440)%1440;return `${Math.floor(t/60)}:${pad(t%60)}`};
@@ -1637,8 +1702,9 @@ function insDelta(r){
 }
 /* 4. Co się zmieniło: ostatnie 7 pełnych dni wobec 7 wcześniejszych (średnio na dzień z wpisami) */
 async function renderWeekChanges(){
-  const host=$('weekChanges');if(!host)return;
-  let d;try{d=await loadInsights()}catch(e){host.replaceChildren(bcalElem('p','empty',e.message));return}
+  const host=$('weekChanges'),ok=latest('week');if(!host)return;
+  let d;try{d=await loadInsights()}catch(e){if(ok())host.replaceChildren(bcalElem('p','empty',e.message));return}
+  if(!ok())return;
   const w=d.week;setText('wkRange',`7 dni do ${insDm(w.cur.to)} wobec 7 dni do ${insDm(w.prev.to)}`);
   host.replaceChildren();
   if(!w.rows.length||!w.cur.active){host.append(bcalElem('p','empty','Za mało wpisów z ostatnich dwóch tygodni.'));return}
@@ -1658,11 +1724,12 @@ function insTile(k,v,sub,cls){const d=bcalElem('div','wg-stat'+(cls?' wg-'+cls:'
 const sdWord=sd=>sd==null?'za mało nocy':sd<=30?'stała pora':sd<=60?'dość stała':'zmienna';
 /* 6. Stałość pory zasypiania na noc i porannej pobudki (28 nocy) */
 async function renderBedWake(){
-  const host=$('bedWakeChart'),note=$('bedWakeNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
-  let d;try{d=await loadInsights()}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const host=$('bedWakeChart'),note=$('bedWakeNote'),ok=latest('bedWakeChart');if(!host)return;
+  let d;try{d=await loadInsights()}catch(e){if(ok())host.replaceChildren(bcalElem('p','empty',e.message));return}
+  if(!ok())return;host.replaceChildren();if(note)note.replaceChildren();
   const R=d.rhythm,days=[];for(let k=28;k>=1;k--)days.push(isoDaysAgo(k));
   const map=Object.fromEntries(R.nights.map(n=>[n.night,n])),ns=days.map(x=>map[x]).filter(Boolean);
-  if(ns.length<2){host.append(bcalElem('p','empty','Za mało nocy z zapisanym snem — potrzebne „Zasnął” wieczorem i „Obudził się” rano.'));return}
+  if(ns.length<2){host.append(bcalElem('p','empty','Za mało nocy z zapisanym snem (kamera, przyciski albo karmienia wieczorem i rano).'));return}
   const vals=ns.flatMap(n=>[n.bedMin,n.wakeMin!=null?n.wakeMin+720:null]).filter(v=>v!=null);
   const y0=Math.max(360,Math.floor((Math.min(...vals)-30)/60)*60),y1=Math.min(1440,Math.ceil((Math.max(...vals)+30)/60)*60);
   const W=440,H=290,padL=40,padR=8,padT=12,padB=30,pw=W-padL-padR,ph=H-padT-padB,slot=pw/days.length,bw=Math.max(3,Math.min(9,slot*.46));
@@ -1693,12 +1760,13 @@ async function renderBedWake(){
     insTile('Zasypianie · 7 dni',l7.bed?clockBed(l7.bed.avg):'—',l7.bed?(l7.bed.sd!=null?`±${l7.bed.sd} min · ${sdWord(l7.bed.sd)}`:'1 noc')+chg(db):'brak nocy'),
     insTile('Pobudka · 7 dni',l7.wake?clockMid(l7.wake.avg):'—',l7.wake?(l7.wake.sd!=null?`±${l7.wake.sd} min · ${sdWord(l7.wake.sd)}`:'1 noc')+chg(dw):'brak nocy'),
     insTile('Noc · 7 dni',l7.night?fmtHM(l7.night.avg):'—','od zaśnięcia do pobudki'));
-  if(note)note.append(grid,bcalElem('p','chart-note wg-foot','Zaśnięcie na noc: pierwszy sen między 18:00 a 3:00, po którym w ciągu 6 h dziecko śpi łącznie co najmniej 3 h (wieczorna drzemka się nie liczy). Pobudka: koniec ostatniego snu zaczętego przed 8:00. „±” to typowe odchylenie od średniej: do 30 min — stała pora, 30–60 — dość stała, ponad 60 — zmienna. Kreski: średnia z ostatnich 7 nocy.'));
+  if(note)note.append(grid,bcalElem('p','chart-note wg-foot','Zaśnięcie na noc: pierwszy sen między 18:00 a 3:00, po którym w ciągu 6 h dziecko śpi łącznie co najmniej 3 h (wieczorna drzemka się nie liczy). Pobudka: koniec ostatniego snu zaczętego przed 8:00. „±” to typowe odchylenie od średniej: do 30 min — stała pora, 30–60 — dość stała, ponad 60 — zmienna. Kreski: średnia z ostatnich 7 nocy. Godziny pochodzą z kamery, a w noce bez kamery z przycisków albo z szacunku (karmienie + 60 min, karmienie − 30 min).'));
 }
 /* 7. Dokładny centyl wagi wg siatek WHO (chłopcy, metoda LMS) */
 async function renderCentile(force){
-  const host=$('centileChart'),note=$('centileNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
-  let d;try{d=await loadInsights(force)}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const host=$('centileChart'),note=$('centileNote'),ok=latest('centileChart');if(!host)return;
+  let d;try{d=await loadInsights(force)}catch(e){if(ok())host.replaceChildren(bcalElem('p','empty',e.message));return}
+  if(!ok())return;host.replaceChildren();if(note)note.replaceChildren();
   const c=d.centile,pts=c.points;
   if(pts.length<2){host.append(bcalElem('p','empty','Dodaj pomiar wagi — pojawi się jego centyl na tle siatek WHO.'));return}
   const last=pts[pts.length-1],maxDay=Math.max(35,last.day+10);
@@ -1723,8 +1791,9 @@ async function renderCentile(force){
 }
 /* 10. Mleko z butelki na kg wagi na dobę (28 dni) */
 async function renderMilkKg(){
-  const host=$('milkKgChart'),note=$('milkKgNote');if(!host)return;host.replaceChildren();if(note)note.replaceChildren();
-  let d;try{d=await loadInsights()}catch(e){host.append(bcalElem('p','empty',e.message));return}
+  const host=$('milkKgChart'),note=$('milkKgNote'),ok=latest('milkKgChart');if(!host)return;
+  let d;try{d=await loadInsights()}catch(e){if(ok())host.replaceChildren(bcalElem('p','empty',e.message));return}
+  if(!ok())return;host.replaceChildren();if(note)note.replaceChildren();
   const m=d.milkKg,rows=m.days;
   if(!rows.some(r=>r.mlKg!=null)){host.append(bcalElem('p','empty','Brak butelek z ostatnich 4 tygodni.'));return}
   const top=Math.max(...rows.map(r=>Math.max(r.mlKg||0,r.ref||0)));const yMax=Math.ceil((top+15)/25)*25;
@@ -1849,13 +1918,14 @@ function syncDualLabels(){
 }
 function updateBottle(){const o=state.bottleOpen;$('extraMilkOptions').classList.toggle('hidden',!o);$('bottleToggle').textContent=o?'− Ukryj butelkę':'＋ Dodaj butelkę';if(o)refreshMilkAmountUi()}
 function openForm(date){
+  state.saveKey=saveKey();
   state.pumpMode=false;state.editFeedLine=null;state.editMilkHad=false;
   $('milkRemoveBtn').classList.add('hidden');
   ['timeField','nudgeBox','quickNotice','bottleToggle','nursingBox'].forEach(id=>$(id).classList.remove('hidden'));
   setText('extraTitle','Rodzaj mleka (możesz zaznaczyć oba → Mieszane)');$('kindField').classList.remove('hidden');$('mlField').querySelector('label').innerHTML='Ilość mleka';
   setText('formTitle',date?`Karmienie · ${dateLabel(date)}`:'Nowe karmienie');
   $('entryTime').value=date?`${date}T12:00`:dateTimeInput(state.data&&state.data.nowIso);
-  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||200,st=d.milkStepMl||10,dv=d.milkDefaultMl||60;
+  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||300,st=d.milkStepMl||10,dv=d.milkDefaultMl||60;
   $('milkMl').min=mn;$('milkMl').max=mx;$('milkMl').step=st;$('milkMl').value=dv;
   $('piersL').value=0;$('piersR').value=0;state.bottleOpen=false;
   state.milkMother=true;state.milkModified=false;
@@ -1876,10 +1946,10 @@ function openEditFeeding(feed, milks){
   setText('formTitle','Edytuj karmienie');
   setText('extraTitle','Rodzaj mleka (możesz zaznaczyć oba → Mieszane)');
   $('kindField').classList.remove('hidden');$('mlField').querySelector('label').innerHTML='Ilość mleka';
-  // czas z wpisu (dzien z activeDay)
-  const day=state.activeDay||isoDaysAgo(0);
+  // czas z wpisu
+  const day=feed.date||state.activeDay||isoDaysAgo(0);   // 5.11.0: dzień z samego wpisu, a nie ostatnio oglądany
   $('entryTime').value=`${day}T${(feed.time||'12:00')}`;
-  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||200,st=d.milkStepMl||10,dv=d.milkDefaultMl||60;
+  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||300,st=d.milkStepMl||10,dv=d.milkDefaultMl||60;
   $('milkMl').min=mn;$('milkMl').max=mx;$('milkMl').step=st;
   // Rozbij wiersze mleka na dwie ilosci.
   let motherMl=0,modifiedMl=0,mixedMl=0;
@@ -1919,22 +1989,29 @@ function refresh(){
   })();
   return refreshing;
 }
+/* 5.11.0: drugi dotyk w trakcie zapisu jest pomijany (przycisk działa znów po odpowiedzi serwera) */
+const _busy={};
+async function single(name,btn,fn){
+  if(_busy[name])return false;_busy[name]=true;if(btn)btn.disabled=true;
+  try{return await fn()}finally{_busy[name]=false;if(btn)btn.disabled=false}
+}
 async function postEvent(type,ml=0){
-  try{await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type,ml:String(ml)})});await refresh();return true}
-  catch(e){toast(e.message,'err');return false}
+  return single('event',null,async()=>{
+    try{await request('/api/event',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({type,ml:String(ml),key:saveKey()})});await refresh();return true}
+    catch(e){toast(e.message,'err');return false}
+  });
 }
 
 /* ---------- Wspomnienia (v4): raport dnia + kalendarz ---------- */
 const memFmtMin=m=>{if(!m&&m!==0)return '-';const h=Math.floor(m/60),mm=m%60;return h?`${h}h ${mm}min`:`${mm}min`};
 function memAgg(es){
   const s={feedingCount:0,milkMl:0,motherMilkMl:0,modifiedMilkMl:0,mixedMilkMl:0,piersLeftMin:0,piersRightMin:0,vitaminD:false,weightG:0,bathCount:0,sleepDayMin:0,sleepNightMin:0,napCount:0};
-  const spans=[];let open=null;
-  const toMin=tm=>{const p=tm.split(':');return (+p[0])*60+(+p[1])};
+  const spans=[];let wt='';
   (es||[]).forEach(e=>{const t=e.type||'';
     if(t==='KARMIENIE'){s.feedingCount++;s.piersLeftMin+=e.piersLeftMin||0;s.piersRightMin+=e.piersRightMin||0}
     else if(t.startsWith('MLEKO')){s.milkMl+=e.ml||0;if(t==='MLEKO_MATKI')s.motherMilkMl+=e.ml||0;else if(t==='MLEKO_MODYFIKOWANE')s.modifiedMilkMl+=e.ml||0;else if(t==='MLEKO_MIESZANE')s.mixedMilkMl+=e.ml||0}
     else if(t==='WITAMINA_D')s.vitaminD=true;
-    else if(t==='WAGA')s.weightG=e.ml||0;
+    else if(t==='WAGA'){if((e.time||'')>=wt){wt=e.time||'';s.weightG=e.ml||0}}
     else if(t==='KAPIEL')s.bathCount++;
   });
   return {summary:s,sleepSpans:spans,entries:(es||[]).slice().sort((a,b)=>(a.time||'').localeCompare(b.time||''))};
@@ -1942,8 +2019,7 @@ function memAgg(es){
 /* Sen dla pocztówki/wspomnień: z sesji obejmujących sąsiednie doby (noc przez północ), bez wartości > 24 h. */
 async function memApplySleep(r,date){
   try{
-    const rows=await loadCsvRows();
-    const ses=sleepSessions(rows,Date.now());
+    const ses=await loadSleep();
     const per=sleepPerDay(ses)[date]||{day:0,night:0,naps:0};
     const fm=m=>`${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
     r.summary.sleepDayMin=per.day;r.summary.sleepNightMin=per.night;r.summary.napCount=per.naps;
@@ -2179,7 +2255,7 @@ document.addEventListener('click',async ev=>{
     case 'rep-next':repStep(1);break;
     case 'import':$('importFile').click();break;
     case 'upload-data':$('uploadDataFile').click();break;
-    case 'toggle-diag':{const c=$('diagCard');c.classList.toggle('hidden');if(!c.classList.contains('hidden')){if(state.data)renderDiag(state.data);loadUpdate(false)}break;}
+    case 'toggle-diag':{const c=$('diagCard');c.classList.toggle('hidden');if(!c.classList.contains('hidden')){if(state.data)renderDiag(state.data);loadUpdate(false);loadBackups()}break;}
     case 'w-minus':{const w=$('weightG');w.value=Math.max(2000,(Number(w.value)||3700)-10);break;}
     case 'w-plus':{const w=$('weightG');w.value=Math.min(15000,(Number(w.value)||3700)+10);break;}
     case 'w-save':saveWeight();break;
@@ -2203,7 +2279,7 @@ $('milkModified').addEventListener('click',()=>toggleMilkKind('modified'));
 /* ---------- Mleko mieszane: pola + popover wyboru ilosci ---------- */
 function openMlPop(kind){
   state.mlPopKind=kind;
-  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||200,st=d.milkStepMl||10;
+  const d=state.data||{};const mn=d.milkMinMl||20,mx=d.milkMaxMl||300,st=d.milkStepMl||10;
   const cur=kind==='mother'?state.milkMotherMl:state.milkModifiedMl;
   setText('mlPopTitle',kind==='mother'?'Ilość mleka matki':'Ilość mleka modyfikowanego');
   const r=$('mlPopRange');r.min=mn;r.max=mx;r.step=st;r.value=cur;
@@ -2224,7 +2300,9 @@ $('mlPopPlus').addEventListener('click',()=>{const r=$('mlPopRange');r.value=Mat
 $('mlPopOk').addEventListener('click',()=>{mlPopApply();closeMlPop()});
 $('mlPopClose').addEventListener('click',closeMlPop);
 $('entryForm').addEventListener('submit',async ev=>{
-  ev.preventDefault();const n=$('formNotice');n.className='notice';n.textContent='Zapisywanie…';
+  ev.preventDefault();
+  single('form',ev.submitter||ev.target.querySelector('[type=submit]'),async()=>{
+  const n=$('formNotice');n.className='notice';n.textContent='Zapisywanie…';
   try{
     // Wylicz osobne ilosci mleka wg zaznaczonych rodzajow (mieszane = obie > 0).
     // Przy jednym rodzaju bierzemy jego pole; suwak juz zsynchronizowal to pole.
@@ -2249,20 +2327,24 @@ $('entryForm').addEventListener('submit',async ev=>{
       body=new URLSearchParams({type:'KARMIENIE',when:$('entryTime').value,ml:'0',extraMilk:extra?'1':'0',lewaMin:Number($('piersL').value)||0,prawaMin:Number($('piersR').value)||0});
       if(extra){const a=milkAmounts();body.set('milkMotherMl',String(a.mother));body.set('milkModifiedMl',String(a.modified))}
     }
+    if(state.editFeedLine==null){if(!state.saveKey)state.saveKey=saveKey();body.set('key',state.saveKey)}
     const r=await request(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+    state.saveKey=null;
     n.className='notice ok';n.textContent=r.message||'Zapisano.';toast(state.editFeedLine!=null?'Zapisano zmiany':(state.pumpMode?'Zapisano odciąganie':'Zapisano karmienie'));
     const wasPump=state.pumpMode;state.editFeedLine=null;
     invalidateEntries();await refresh();
-    setTimeout(()=>{const rd=state.activeDay;closeFormModal();if(rd&&!wasPump)openDay(rd,state.detailLabel);else clearPanels()},550);
+    await new Promise(r2=>setTimeout(r2,550));   // przycisk zostaje zablokowany do zamknięcia okna
+    const rd=state.activeDay;closeFormModal();if(rd&&!wasPump)openDay(rd,state.detailLabel);else clearPanels();
   }catch(e){n.className='notice error';n.textContent=e.message}
+  });
 });
 
 /* ---------- Import ---------- */
 $('importFile').addEventListener('change',async ev=>{
   const f=ev.target.files&&ev.target.files[0];ev.target.value='';if(!f)return;
   if(!confirm('Import ZASTĄPI wszystkie dane zawartością pliku.\nObecne dane zostaną najpierw zapisane jako kopia.\nKontynuować?'))return;
-  try{const text=await f.text();if(text.length>512*1024){toast('Plik za duży (limit 512 KB)','err');return}
-    const r=await request('/api/import',{method:'POST',headers:{'Content-Type':'text/csv'},body:text});await refresh();toast(r.message||'Zaimportowano')}
+  try{const text=await f.text();if(text.length>5*1024*1024){toast('Plik za duży (limit 5 MB)','err');return}
+    const r=await request('/api/import',{method:'POST',headers:{'Content-Type':'text/csv'},body:text,timeout:120000});await refresh();toast(r.message||'Zaimportowano')}
   catch(e){toast(e.message,'err')}
 });
 
@@ -2273,10 +2355,10 @@ $('importFile').addEventListener('change',async ev=>{
 $('uploadDataFile').addEventListener('change',async ev=>{
   const f=ev.target.files&&ev.target.files[0];ev.target.value='';if(!f)return;
   if(!confirm('Wgranie ZASTĄPI wszystkie dane zawartością pliku.\nDotychczasowe dane zostaną najpierw zapisane jako kopia (.bakap).\nKontynuować?'))return;
-  if(f.size>512*1024){toast('Plik za duży (limit 512 KB)','err');return}
+  if(f.size>5*1024*1024){toast('Plik za duży (limit 5 MB)','err');return}
   try{
     const fd=new FormData();fd.append('file',f,f.name||'karmienia.csv');
-    const r=await request('/api/upload-data',{method:'POST',body:fd});
+    const r=await request('/api/upload-data',{method:'POST',body:fd,timeout:120000});
     invalidateEntries();await refresh();
     toast(r.message||'Przyjęto plik');
   }catch(e){toast(e.message,'err')}
@@ -2304,8 +2386,6 @@ async function tickRun(){
   try{const r=await request('/api/revision');const k=r?`${r.rev}:${r.stamp!=null?r.stamp:r.count}:${r.nrev!=null?r.nrev:''}`:null;
     if(k!==null&&k!==lastRev){lastRev=k;return refresh()}}catch(e){}
   if(Date.now()-lastFull>=60000)refresh();
-  /* na stronie wagi wykresy sprawdzamy bezposrednio (tanie zapytanie) — nie zalezy od rewizji */
-  else if(state.page==='weight')refreshWeightCharts(false);
 }
 setInterval(tick,10000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(Date.now()-lastFull>10000)refresh();else if(state.page==='weight')refreshWeightCharts(false)}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(Date.now()-lastFull>10000)refresh()}});

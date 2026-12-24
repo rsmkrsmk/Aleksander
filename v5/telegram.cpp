@@ -29,7 +29,7 @@ void telegramQueue(const char *text) {
   strncpy(pending, text, sizeof(pending) - 1);
   pending[sizeof(pending) - 1] = 0;
   fails = 0;
-  nextAttemptMs = 0;
+  nextAttemptMs = millis();   // 5.7.0: 0 blokowalo wysylke od 25. do 50. dnia pracy bez restartu (porownanie ze znakiem)
   unlock();
 }
 
@@ -155,7 +155,7 @@ void telegramCheckSleep(const SleepState &s, bool enabled, bool timeValid, time_
   struct tm t;
   if (!sentOver && now > s.napEnd) {
     sentOver = sentWindow = true;
-    telegramQueue(CHILD_NAME ": przekroczone okno czuwania — mozliwe przemeczenie. Warto uspic.");
+    telegramQueue(CHILD_NAME ": przekroczone okno czuwania — możliwe przemęczenie. Warto uśpić.");
   } else if (!sentWindow && now >= s.napStart) {
     sentWindow = true;
     localtime_r(&s.napStart, &t);
