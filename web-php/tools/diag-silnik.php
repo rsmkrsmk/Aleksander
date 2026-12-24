@@ -15,15 +15,20 @@ echo "Dane   (PANEL_DATA_DIR):   " . PANEL_DATA_DIR . "\n";
 echo "PHP: " . PHP_VERSION . ' (' . PHP_SAPI . ")\n\n";
 
 $need = [
-    'api.php' => ['update-check', 'Wersja 5.10.0+ (aktualizacja z GitHuba)'],
+    'api.php' => ['sleep-sessions', 'Wersja 5.11.0+ (sen z kamery, bezpieczne zapisy)'],
     'Updater.php' => ['const VERSION', 'Aktualizacja z GitHuba (5.10.0+)'],
-    'ReportMailer.php' => ['sendPackage', 'Pakiet e-mail (5.7.1+)'],
-    'Report.php' => ['seriesAnchors', 'Raporty dla zakresu dat (5.6.1+)'],
-    'ReportPdf.php' => ['hero(', 'Wygląd „Leśna bajka” (5.6.2+)'],
+    'ReportMailer.php' => ['przerwana przez serwer', 'Próby wysyłki liczone przed startem (5.11.0+)'],
+    'Report.php' => ['function context', 'Szybkie raporty (5.11.0+)'],
+    'ReportPdf.php' => ['seriesIndex', 'Spis raportów w jednym przebiegu (5.11.0+)'],
     'cron-raporty.php' => ['ReportMailer::tick', 'Skrypt crona (5.7.0+)'],
     'Insights.php' => ['WFA_BOYS', 'Spostrzeżenia: zmiany tygodnia, centyl, ml/kg (5.8.0+)'],
-    'CsvRepository.php' => ['csvTail', 'Przyrostowe pobieranie dla urządzenia (5.9.0+)'],
-    'Domain.php' => ['public static function birthDate', 'Domain zgodny z 5.8.0'],
+    'CsvRepository.php' => ['appendMany', 'Zapis kilku wierszy naraz, kopie dzienne (5.11.0+)'],
+    'Repository.php' => ['appendMany', 'Interfejs zapisu (5.11.0+)'],
+    'MysqlRepository.php' => ['appendMany', 'Interfejs zapisu (5.11.0+)'],
+    'SleepStats.php' => ['cameraSleep', 'Sen wg kamery (5.11.0+)'],
+    'SleepAnalysis.php' => ['isAutoSleep', 'Szacunki oddzielone od przycisków (5.11.0+)'],
+    'config.php' => ['SLEEP_AUTO_MARK', 'Ustawienia 5.11.0+'],
+    'Domain.php' => ['sleepSessions', 'Jedne sesje snu dla całej strony (5.11.0+)'],
 ];
 $bad = 0;
 foreach ($need as $f => [$needle, $what]) {

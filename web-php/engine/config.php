@@ -19,11 +19,22 @@ final class Config
     // -------------------------------- Formularze -----------------------------------
     // ML_MIN/ML_MAX/DEFAULT_ML dotyczą ODCIAGANIA (bez zmian).
     const ML_MIN = 10;
-    const ML_MAX = 120;
+    const ML_MAX = 300;             // 5.11.0 (bylo 120)
     const DEFAULT_ML = 30;
-    // Osobny zakres dla ILOSCI MLEKA w karmieniu (butelka): 20..200 ml, skok 10, domyslnie 60.
+    // Osobny zakres dla ILOSCI MLEKA w karmieniu (butelka): 20..300 ml, skok 10, domyslnie 60.
+    // 5.11.0: ilosc spoza zakresu to blad z komunikatem (dawniej byla po cichu przycinana).
     const MILK_ML_MIN = 20;
-    const MILK_ML_MAX = 200;
+    const MILK_ML_MAX = 300;
+    const BREAST_MIN_MAX = 120;     // najdluzsze karmienie jedna piersia (min)
+    // Import / wgranie pliku danych: limit rozmiaru (5.11.0: 5 MB; plik rosnie ok. 1 KB dziennie).
+    const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+    // Codzienna kopia pliku danych w panel-data/kopie: ile ostatnich zostaje.
+    const DAILY_BACKUPS = 30;
+    // Auto-sen: wpisy snu dopisywane przy karmieniu sa SZACUNKIEM, oznaczanym w kolumnie ml.
+    const SLEEP_AUTO_MARK = 1;
+    const AUTO_WAKE_BEFORE_MIN = 30;    // 'obudzil sie' na tyle minut przed karmieniem
+    const AUTO_SLEEP_AFTER_MIN = 60;    // 'zasnal' na tyle minut po karmieniu
+    const AUTO_MIN_SLEEP_MIN = 15;      // krotszy szacunek (karmienia blisko siebie) nie jest snem
     const MILK_ML_STEP = 10;
     const MILK_ML_DEFAULT = 60;
     const WEIGHT_MIN_G = 2000;

@@ -30,16 +30,10 @@ final class SleepStats
     /** Analizy nocy od najstarszej: [noc => analiza]; $only = jedna noc. */
     public static function analyses(array $entries, int $days = 400, ?string $only = null): array
     {
-        $files = glob(SleepNights::dir() . '/noc_*.json') ?: [];
-        sort($files);
-        if ($only !== null) $files = array_values(array_filter($files, static fn($f) => substr(basename($f), 4, 10) === $only));
-        else $files = array_slice($files, -max(1, $days));
         $out = [];
-        foreach ($files as $f) {
-            $night = substr(basename($f), 4, 10);
-            $base = strtotime($night . ' 00:00');
-            $diary = SleepAnalysis::diaryRows($entries, $base - 86400, $base + 36 * 3600);
-            $sig = md5(filemtime($f) . ':' . filesize($f) . ':' . SleepAnalysis::TUNE_VERSION . ':' . json_encode($diary));
+        foreach (self::nightFiles($days, $only) as $night => $f) {
+            $diary = self::nightDiary($entries, $night);
+            $sig = self::nightSig($f, $diary);
             $cf = self::cacheDir() . '/' . $night . '.json';
             $hit = is_file($cf) ? json_decode((string)file_get_contents($cf), true) : null;
             if (is_array($hit) && ($hit['sig'] ?? '') === $sig) { $out[$night] = $hit['a']; continue; }
@@ -58,12 +52,92 @@ final class SleepStats
         return $out;
     }
 
+    /** Wybudzenie, od ilu minut ciągłego ruchu odejmujemy je od snu (krótsze poruszenia to nadal sen). */
+    const CAM_WAKE_MIN = 10;
+
+    /**
+     * 5.11.0: sen wg kamery dla Domain::sleepSessions — tylko pełne noce z dobrym pokryciem i rozpoznanym położeniem.
+     * Sen = od zaśnięcia do porannego wyjęcia (albo końca pracy kamery o 6:00), bez czasu poza łóżeczkiem
+     * i bez wybudzeń trwających co najmniej 10 minut. Wynik trzymany w analiza/sen.json (podpis = pliki nocy + wpisy).
+     */
+    public static function cameraSleep(array $entries, int $days = 400): array
+    {
+        try {
+            $files = self::nightFiles($days);
+            if (!$files) return [];
+            $cf = self::cacheDir() . '/sen.json';
+            $mem = is_file($cf) ? json_decode((string)file_get_contents($cf), true) : null;
+            if (!is_array($mem)) $mem = [];
+            $out = []; $changed = false;
+            foreach ($files as $night => $f) {
+                $sig = self::nightSig($f, self::nightDiary($entries, $night));
+                if (($mem[$night]['sig'] ?? '') !== $sig) {
+                    $a = self::analyses($entries, 1, $night)[$night] ?? null;
+                    $mem[$night] = ['sig' => $sig, 'n' => $a ? self::camNight($a) : null];
+                    $changed = true;
+                }
+                if (!empty($mem[$night]['n'])) $out[] = $mem[$night]['n'];
+            }
+            if ($changed && is_dir(self::cacheDir())) {
+                foreach (array_keys($mem) as $n) if (!is_file(SleepNights::dir() . '/noc_' . $n . '.json')) unset($mem[$n]);
+                CsvRepository::atomicWrite($cf, (string)json_encode($mem));
+            }
+            return $out;
+        } catch (Throwable $e) {
+            error_log('cameraSleep: ' . $e->getMessage());
+            return [];
+        }
+    }
+
+    /** Sen jednej nocy: ['night','placed','end','known','segs'] albo null, gdy nocy nie da się użyć. */
+    public static function camNight(array $a): ?array
+    {
+        $m = $a['metrics'] ?? [];
+        if (empty($a['v2']) || empty($m['complete']) || ($m['rating'] ?? '') === 'brak-danych' || empty($a['onset'])) return null;
+        $from = (int)$a['sleepStart']; $to = (int)$a['sleepEnd'];
+        if ($to - $from < 3600) return null;
+        $known = false;
+        foreach ((array)$a['removals'] as $r) if ($r['kind'] === 'pobudka' && (int)$r['at'] === $to) $known = true;
+        $cut = [];
+        foreach ((array)$a['outOfCrib'] as $o) $cut[] = [(int)$o['from'], (int)$o['to']];
+        foreach ((array)$a['wakes'] as $w) if ($w['min'] >= self::CAM_WAKE_MIN) $cut[] = [(int)$w['start'], (int)$w['start'] + 60 * (int)$w['min']];
+        sort($cut);
+        $segs = []; $cur = $from;
+        foreach ($cut as [$x, $y]) {
+            if ($x - $cur >= 300) $segs[] = [$cur, min($x, $to)];
+            $cur = max($cur, $y);
+        }
+        if ($to - $cur >= 300) $segs[] = [$cur, $to];
+        $round = static fn(int $t): int => intdiv($t, 60) * 60;
+        $segs = array_map(static fn($s) => [$round($s[0]), $round($s[1])], $segs);
+        return $segs ? ['night' => $a['night'], 'placed' => $round((int)$a['onset']['placedAt']), 'end' => $round($to), 'known' => $known, 'segs' => $segs] : null;
+    }
+
+    /** Pliki nocy od najstarszej: [noc => ścieżka]. */
+    private static function nightFiles(int $days, ?string $only = null): array
+    {
+        $files = glob(SleepNights::dir() . '/noc_*.json') ?: [];
+        sort($files);
+        $out = [];
+        foreach ($files as $f) { $n = substr(basename($f), 4, 10); if ($only === null || $n === $only) $out[$n] = $f; }
+        return $only === null ? array_slice($out, -max(1, $days), null, true) : $out;
+    }
+    private static function nightDiary(array $entries, string $night): array
+    {
+        $base = strtotime($night . ' 00:00');
+        return SleepAnalysis::diaryRows($entries, $base - 86400, $base + 36 * 3600);
+    }
+    private static function nightSig(string $f, array $diary): string
+    {
+        return md5(filemtime($f) . ':' . filesize($f) . ':' . SleepAnalysis::TUNE_VERSION . ':' . json_encode($diary));
+    }
+
     /** Cechy dnia przed nocą z dziennika (kąpiel, karmienia, drzemki) + temperatura. */
     public static function dayFeatures(string $night, array $diary, array $a): array
     {
         $base = strtotime($night . ' 00:00');
         $evening = $base + 20 * 3600 + 1800;            // 20:30
-        $bath = null; $feeds24 = []; $feedsEve = []; $feedsNight = []; $nap = 0; $napStart = null;
+        $bath = null; $feeds24 = []; $feedsEve = []; $feedsNight = []; $nap = 0;
         foreach ($diary as [$ts, $type]) {
             if ($type === 'KAPIEL' && $ts >= $base && $ts < $base + 86400) $bath = $ts;
             if (SleepAnalysis::isFeed($type)) {
@@ -72,10 +146,16 @@ final class SleepStats
                 if ($ts >= $base + 18 * 3600 && $ts < $evening) $feedsEve[$minute] = true;
                 if ($ts >= $a['sleepStart'] && $ts <= $a['sleepEnd']) $feedsNight[$minute] = true;
             }
-            if ($ts >= $base + 7 * 3600 && $ts < $base + 19 * 3600) {
-                if ($type === 'SEN_START') $napStart = $ts;
-                elseif ($type === 'SEN_STOP' && $napStart !== null) { $nap += min(240, intdiv($ts - $napStart, 60)); $napStart = null; }
-            }
+        }
+        // 5.11.0: drzemki z tych samych sesji co reszta strony (przycisk przed szacunkiem), wycinek 7:00-19:00
+        $rows = [];
+        foreach ($diary as $r) if ($r[1] === 'SEN_START' || $r[1] === 'SEN_STOP') {
+            $rows[] = ['date' => date('Y-m-d', $r[0]), 'time' => date('H:i', $r[0]), 'type' => $r[1], 'auto' => SleepAnalysis::isAutoSleep($r) ? 1 : 0];
+        }
+        foreach (Domain::rowSleepSessions($rows, $base + 36 * 3600) as $s) {
+            if ($s['open']) continue;
+            $o = min($s['stop'], $base + 19 * 3600) - max($s['start'], $base + 7 * 3600);
+            if ($o > 0) $nap += min(240, intdiv($o, 60));
         }
         $w = (array)($a['weather'] ?? []);
         return [
@@ -211,7 +291,7 @@ final class SleepStats
         return $out;
     }
 
-    const STATS_VERSION = 2;   // zmiana sposobu liczenia stats() unieważnia pamięć
+    const STATS_VERSION = 3;   // zmiana sposobu liczenia stats() unieważnia pamięć
 
     private static function computeStats(array $entries, int $days): array
     {

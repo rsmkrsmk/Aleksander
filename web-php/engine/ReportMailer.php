@@ -187,6 +187,11 @@ CFG;
                 $tries = ($prev['key'] ?? '') === $due['key'] ? (int)($prev['tries'] ?? 0) : 0;
                 if ($tries >= self::MAX_TRIES) continue;
                 if ($tries > 0 && $now->getTimestamp() - (int)($prev['at'] ?? 0) < self::RETRY_AFTER_S) continue;
+                // 5.11.0: próba zapisana PRZED wysyłką — gdy serwer przerwie pracę (limit czasu, pamięci), następna jest
+                // za 30 min i najwyżej 6 razy, a nie co 5 minut przez całą dobę
+                $st['sent'][$kind] = ['key' => $due['key'], 'ok' => false, 'skipped' => false, 'tries' => $tries + 1, 'at' => $now->getTimestamp(),
+                    'msg' => 'próba ' . ($tries + 1) . ' z ' . self::MAX_TRIES . ' przerwana przez serwer przed końcem'];
+                self::saveState($st);
                 $entries ??= $repo->allEntries();
                 $res = $kind === 'pakiet'
                     ? self::sendPackage($entries, $due['date'], $c, $now, '', $repo->rawCsv())
@@ -327,7 +332,7 @@ CFG;
             ['Karmienia', $t['feeds'] . ($multi ? ' (śr. ' . Report::fmtNum($t['avg']['feeds'], 1) . ' na dzień)' : '')],
             ['Butelki', Report::fmtNum($t['milkMl']) . ' ml' . ($multi ? ' (śr. ' . Report::fmtNum($t['avg']['milkMl']) . ' ml na dzień)' : '')],
             ['Pieluchy', 'mokre ' . $t['wet'] . ', brudne ' . $t['dirty']],
-            ['Sen', $sleep],
+            ['Sen', $sleep . ($t['sleepEst'] > 0 && $t['sleepDay'] + $t['sleepNight'] > 0 ? ' (w tym szacunek z karmień ' . round($t['sleepEst'] / ($t['sleepDay'] + $t['sleepNight']) * 100) . '%)' : '')],
             ['Średnia przerwa', $t['gapAvg'] !== null ? Report::fmtMin($t['gapAvg']) : '—'],
             ['Waga', $lastW ? Report::fmtG($lastW['g']) . ' (' . Report::fmtDatePl($lastW['date']) . ')' : 'brak ważenia w okresie'],
         ];

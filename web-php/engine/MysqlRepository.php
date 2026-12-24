@@ -53,23 +53,38 @@ final class MysqlRepository implements Repository
                 'lineIndex' => (int)$r['id'],
             ];
         }
-        return $out;
+        return Domain::markAutoSleep($out);
     }
 
     public function append(string $type, DateTimeImmutable $when, int $ml, int $piersLeft = -1, int $piersRight = -1): bool
     {
-        $stmt = $this->db->prepare(
-            "INSERT INTO `{$this->tEntries()}` (entry_date, entry_time, type, ml, piers_left, piers_right)
-             VALUES (:d, :t, :ty, :ml, :pl, :pr)"
-        );
-        $ok = $stmt->execute([
-            ':d' => $when->format('Y-m-d'), ':t' => $when->format('H:i:s'), ':ty' => $type,
-            ':ml' => $ml, ':pl' => max($piersLeft, 0), ':pr' => max($piersRight, 0),
-        ]);
+        return $this->appendMany([[$type, $when, $ml, $piersLeft, $piersRight]]) !== 'fail';
+    }
+
+    /** 5.11.0: wszystkie wiersze jednego zapisu w jednej transakcji (bez wykrywania powtorek — robi to tryb CSV). */
+    public function appendMany(array $rows, string $key = '', int $ttl = 5): string
+    {
+        if (!$rows) return 'fail';
+        try {
+            $this->db->beginTransaction();
+            $stmt = $this->db->prepare(
+                "INSERT INTO `{$this->tEntries()}` (entry_date, entry_time, type, ml, piers_left, piers_right)
+                 VALUES (:d, :t, :ty, :ml, :pl, :pr)"
+            );
+            foreach ($rows as $r) $stmt->execute([
+                ':d' => $r[1]->format('Y-m-d'), ':t' => $r[1]->format('H:i:s'), ':ty' => $r[0],
+                ':ml' => (int)($r[2] ?? 0), ':pl' => max((int)($r[3] ?? 0), 0), ':pr' => max((int)($r[4] ?? 0), 0),
+            ]);
+            $this->db->commit();
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            error_log('[silnik] MySQL zapis: ' . $e->getMessage());
+            return 'fail';
+        }
         // Backup CSV — ZAWSZE wiernym lustrem bazy (przepisujemy z aktualnego stanu,
         // by kolejnosc i lineIndex zgadzaly sie z baza takze przy wpisach wstecz).
         $this->rewriteCsvBackup();
-        return $ok;
+        return 'ok';
     }
 
     public function deleteByIndex(int $entryIndex, ?array $expect = null, bool $withMilk = false): array
@@ -126,7 +141,7 @@ final class MysqlRepository implements Repository
             $this->db->commit();
         } catch (Throwable $ex) {
             $this->db->rollBack();
-            return ['ok' => false, 'message' => 'Blad zapisu zmian.'];
+            return ['ok' => false, 'message' => 'Błąd zapisu zmian.'];
         }
         $this->rewriteCsvBackup();
         return ['ok' => true, 'message' => 'Zapisano zmiany karmienia.'];
@@ -183,7 +198,7 @@ final class MysqlRepository implements Repository
         if (!$res['ok']) return ['ok' => false, 'backup' => $backupName, 'lines' => 0, 'message' => 'Brak poprawnych wierszy danych.'];
 
         return ['ok' => true, 'backup' => $backupName, 'lines' => $res['imported'],
-                'message' => "Przyjeto plik: {$res['imported']} wpisow." . ((int)$res['skipped'] > 0 ? " Pominieto {$res['skipped']} niepoprawnych." : '') . ($backupName !== '' ? " Kopia: {$backupName}." : '')];
+                'message' => "Przyjęto plik: {$res['imported']} wpisów." . ((int)$res['skipped'] > 0 ? " Pominięto {$res['skipped']} niepoprawnych." : '') . ($backupName !== '' ? " Kopia: {$backupName}." : '')];
     }
 
     // Zrzut bazy do CSV (backup zawsze odzwierciedla stan danych).

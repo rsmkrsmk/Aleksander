@@ -4,7 +4,7 @@
    Report::build()  — zbiera WSZYSTKIE zapisane dane z wybranego okresu
                       (dzień, tydzień pn–nd, miesiąc, cały okres zapisu).
    Report::pdf()    — składa z nich plik PDF (biblioteka tFPDF w lib/tfpdf,
-                      czcionki strony: Manrope i Sora, z polskimi znakami).
+                      czcionki Manrope i Gelasio, z polskimi znakami).
    Wywołanie: GET /api/report?range=day|week|month|all&date=RRRR-MM-DD
    ============================================================================ */
 declare(strict_types=1);
@@ -20,6 +20,14 @@ final class Report
     const WEEKDAYS = ['niedziela', 'poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota'];
     const WD_SHORT = ['nd', 'pn', 'wt', 'śr', 'cz', 'pt', 'sb'];
     const MILK_NAMES = ['MLEKO_MATKI' => 'mleko matki', 'MLEKO_MODYFIKOWANE' => 'mleko modyfikowane', 'MLEKO_MIESZANE' => 'mleko mieszane', 'MLEKO' => 'mleko'];
+
+    /** „kamera 9:10 h · przyciski 1:05 h · szacunek 3:40 h” — skąd wzięły się godziny snu. */
+    public static function sleepSourceText(array $t): string
+    {
+        $all = $t['sleepDay'] + $t['sleepNight']; $btn = max(0, $all - $t['sleepEst'] - $t['sleepCam']); $p = [];
+        foreach ([['kamera', $t['sleepCam']], ['przyciski', $btn], ['szacunek', $t['sleepEst']]] as [$n, $m]) if ($m > 0 && round($m / max(1, $all) * 100) > 0) $p[] = $n . ' ' . ($all ? round($m / $all * 100) : 0) . '%';
+        return implode(' · ', $p);
+    }
 
     public static function childName(): string
     {
@@ -108,6 +116,60 @@ final class Report
 
     /* ------------------------------- dane ----------------------------------- */
     /**
+     * 5.11.0: praca wspólna dla wszystkich okresów (sortowanie, sesje snu, posiłki), liczona raz na dziennik.
+     * Raport z 500 dni dzień po dniu nie przelicza już całego dziennika osobno dla każdego dnia.
+     */
+    private static function context(array $entries, DateTimeImmutable $now): array
+    {
+        static $src = null, $at = 0, $ctx = null;
+        $nowTs = $now->getTimestamp();
+        if ($ctx !== null && $at === $nowTs && $src === $entries) return $ctx;
+        // wpisy z czasem, posortowane chronologicznie (plik może mieć wpisy dopisane wstecz)
+        $all = [];
+        foreach (array_values($entries) as $i => $e) {
+            $ts = Domain::ts($e['date'], $e['time']);
+            if ($ts === null) continue;
+            $e['ts'] = $ts; $e['_i'] = $i;
+            $all[] = $e;
+        }
+        usort($all, static fn($a, $b) => $a['ts'] <=> $b['ts'] ?: $a['_i'] <=> $b['_i']);
+        $byDate = []; $weighings = [];
+        foreach ($all as $i => $e) {
+            if (!isset($byDate[$e['date']])) $byDate[$e['date']] = [$i, $i + 1]; else $byDate[$e['date']][1] = $i + 1;
+            if ($e['type'] === 'WAGA' && $e['ml'] > 0) $weighings[] = $e;
+        }
+        // sen: kamera > przycisk > szacunek (jedna funkcja dla całej strony)
+        $issues = null;
+        $sessions = Domain::sleepSessions($entries, $nowTs, class_exists('SleepStats', false) ? SleepStats::cameraSleep($entries) : [], $issues);
+        $sessions = array_values(array_filter($sessions, static fn($s) => $s['min'] >= 1));
+        $isNight = self::nightTest();
+        $sleep = []; $naps = []; $byStop = [];
+        foreach ($sessions as &$s) {
+            $s['iso'] = date('Y-m-d', $s['start']); $s['night'] = $s['src'] === 'kamera' || $isNight($s['start']);
+            foreach (Domain::sleepByDate($s) as $iso => $v) foreach ($v as $k => $m) $sleep[$iso][$k] = ($sleep[$iso][$k] ?? 0) + $m;
+            if (!$s['night']) $naps[$s['iso']] = ($naps[$s['iso']] ?? 0) + 1;
+            if (!$s['open']) $byStop[$s['stop']] = $s['min'];
+        }
+        unset($s);
+        // posiłki (karmienie + butelka w odstępie do 10 min = jeden) i przerwy
+        $meals = []; $mealsBy = [];
+        foreach ($all as $e) {
+            if ($e['type'] !== 'KARMIENIE' && !Domain::isMilkType($e['type'])) continue;
+            if ($e['ts'] > $nowTs) continue;
+            $n = count($meals);
+            if ($n && $e['ts'] - $meals[$n - 1] <= self::MEAL_MERGE_MIN * 60) continue;
+            $mealsBy[$e['date']][] = $n; $meals[] = $e['ts'];
+        }
+        $src = $entries; $at = $nowTs;
+        return $ctx = ['all' => $all, 'byDate' => $byDate, 'weighings' => $weighings, 'sessions' => $sessions, 'sleep' => $sleep, 'naps' => $naps,
+            'byStop' => $byStop, 'issues' => $issues, 'meals' => $meals, 'mealsBy' => $mealsBy];
+    }
+    private static function nightTest(): callable
+    {
+        return static function (int $ts): bool { $h = (int)date('G', $ts); return $h >= Config::SLEEP_NIGHT_START_HOUR || $h < Config::SLEEP_NIGHT_END_HOUR; };
+    }
+
+    /**
      * Zbiera dane okresu. $nights: funkcja zwracająca analizy nocy z kamery (SleepStats::analyses)
      * albo null — wtedy raport nie ma sekcji nocy.
      */
@@ -125,15 +187,7 @@ final class Report
         $fromIso = $from->format('Y-m-d'); $toIso = $to->format('Y-m-d');
         $nowTs = $now->getTimestamp();
 
-        // wpisy z czasem, posortowane chronologicznie (plik może mieć wpisy dopisane wstecz)
-        $all = [];
-        foreach (array_values($entries) as $i => $e) {
-            $ts = Domain::csvDateTimeToDate($e['date'], $e['time']);
-            if ($ts === null) continue;
-            $e['ts'] = $ts->getTimestamp(); $e['_i'] = $i;
-            $all[] = $e;
-        }
-        usort($all, static fn($a, $b) => $a['ts'] <=> $b['ts'] ?: $a['_i'] <=> $b['_i']);
+        $C = self::context($entries, $now);
 
         // dni okresu
         $days = [];
@@ -144,79 +198,43 @@ final class Report
                 'feeds' => 0, 'breastL' => 0, 'breastR' => 0, 'bottles' => 0, 'milkMl' => 0,
                 'milkByType' => array_fill_keys(array_keys(self::MILK_NAMES), 0),
                 'wet' => 0, 'dirty' => 0, 'pumpCount' => 0, 'pumpMl' => 0, 'vitD' => 0, 'baths' => 0,
-                'weights' => [], 'sleepDay' => 0, 'sleepNight' => 0, 'naps' => 0, 'entries' => 0,
+                'weights' => [], 'sleepDay' => $C['sleep'][$iso][0] ?? 0, 'sleepNight' => $C['sleep'][$iso][1] ?? 0,
+                'sleepEst' => $C['sleep'][$iso][2] ?? 0, 'sleepCam' => $C['sleep'][$iso][3] ?? 0, 'naps' => $C['naps'][$iso] ?? 0, 'entries' => 0,
                 'meals' => 0, 'nightMeals' => 0,
             ];
         }
-        $inPeriod = static fn(string $iso) => strcmp($iso, $fromIso) >= 0 && strcmp($iso, $toIso) <= 0;
 
-        // --- sen: sesje START->STOP (1..840 min), jak na stronie i urządzeniu ---
-        $sessions = []; $open = null; $orphanStop = 0; $lostStart = 0; $tooLong = 0;
-        foreach ($all as $e) {
-            if ($e['type'] === 'SEN_START') {
-                if ($open !== null) $lostStart++;
-                $open = $e;
-            } elseif ($e['type'] === 'SEN_STOP') {
-                if ($open === null) { $orphanStop++; continue; }
-                $min = intdiv($e['ts'] - $open['ts'], 60);
-                if ($min >= 1 && $min <= Config::SLEEP_MAX_SESSION_MIN) $sessions[] = ['start' => $open['ts'], 'stop' => $e['ts'], 'min' => $min, 'open' => false];
-                elseif ($min > Config::SLEEP_MAX_SESSION_MIN) $tooLong++;
-                $open = null;
-            }
-        }
-        if ($open !== null && $open['ts'] <= $nowTs) {
-            $min = intdiv($nowTs - $open['ts'], 60);
-            if ($min >= 1 && $min <= Config::SLEEP_MAX_SESSION_MIN) $sessions[] = ['start' => $open['ts'], 'stop' => $nowTs, 'min' => $min, 'open' => true];
-        }
-        $isNight = static fn(int $ts) => ((int)date('G', $ts) >= Config::SLEEP_NIGHT_START_HOUR || (int)date('G', $ts) < Config::SLEEP_NIGHT_END_HOUR);
+        // --- sen: sesje zahaczające o okres ---
+        $isNight = self::nightTest();
+        $t0 = $from->getTimestamp(); $t1 = $to->modify('+1 day')->getTimestamp();
         $perSessions = [];
-        foreach ($sessions as $s) {
-            $cur = $s['start']; $inside = 0; $guard = 0;
-            while ($cur < $s['stop'] && $guard++ < 2000) {
-                // do najbliższej pełnej godziny (jak Domain::accrueSleepInterval)
-                $mm = (int)date('i', $cur); $ss = (int)date('s', $cur);
-                $next = min($s['stop'], $cur + 3600 - ($mm * 60 + $ss));
-                $seg = intdiv($next - $cur, 60);
-                $iso = date('Y-m-d', $cur);
-                if ($seg > 0 && isset($days[$iso])) {
-                    if ($isNight($cur)) $days[$iso]['sleepNight'] += $seg; else $days[$iso]['sleepDay'] += $seg;
-                    $inside += $seg;
-                }
-                $cur = $next;
-            }
-            $sIso = date('Y-m-d', $s['start']);
-            if (isset($days[$sIso]) && !$isNight($s['start'])) $days[$sIso]['naps']++;
-            if ($inside > 0 || isset($days[$sIso])) $perSessions[] = $s + ['night' => $isNight($s['start'])];
+        $lo = 0; $hi = count($C['sessions']);
+        while ($lo < $hi) { $m = ($lo + $hi) >> 1; if ($C['sessions'][$m]['start'] < $t0 - 2 * 86400) $lo = $m + 1; else $hi = $m; }
+        for ($n = count($C['sessions']); $lo < $n && $C['sessions'][$lo]['start'] < $t1; $lo++) {
+            $s = $C['sessions'][$lo];
+            if ($s['stop'] > $t0) $perSessions[] = $s;
         }
 
-        // --- posiłki (karmienie + butelka w odstępie do 10 min = jeden) i przerwy ---
-        $meals = [];
-        foreach ($all as $e) {
-            if ($e['type'] !== 'KARMIENIE' && !Domain::isMilkType($e['type'])) continue;
-            if ($e['ts'] > $nowTs) continue;
-            $n = count($meals);
-            if ($n && $e['ts'] - $meals[$n - 1] <= self::MEAL_MERGE_MIN * 60) continue;
-            $meals[] = $e['ts'];
-        }
-        $gaps = [];
-        foreach ($meals as $k => $ts) {
-            $iso = date('Y-m-d', $ts);
-            if (!isset($days[$iso])) continue;
-            $days[$iso]['meals']++;
-            if ($isNight($ts)) $days[$iso]['nightMeals']++;
-            if ($k > 0) {
-                $g = intdiv($ts - $meals[$k - 1], 60);
-                if ($g > 0 && $g <= self::MAX_GAP_MIN) $gaps[] = ['min' => $g, 'from' => $meals[$k - 1], 'to' => $ts];
+        // --- posiłki i przerwy ---
+        $gaps = []; $meals = $C['meals'];
+        foreach ($days as $iso => &$x) {
+            foreach ($C['mealsBy'][$iso] ?? [] as $k) {
+                $ts = $meals[$k];
+                $x['meals']++;
+                if ($isNight($ts)) $x['nightMeals']++;
+                if ($k > 0) {
+                    $g = intdiv($ts - $meals[$k - 1], 60);
+                    if ($g > 0 && $g <= self::MAX_GAP_MIN) $gaps[] = ['min' => $g, 'from' => $meals[$k - 1], 'to' => $ts];
+                }
             }
         }
+        unset($x);
 
         // --- wpisy okresu: liczniki, dziennik ---
-        $log = []; $weights = []; $prevWeight = null; $bathTimes = []; $pumps = []; $bottleList = [];
-        $sessionByStop = [];
-        foreach ($sessions as $s) if (!$s['open']) $sessionByStop[$s['stop']] = $s['min'];
-        foreach ($all as $e) {
-            if ($e['type'] === 'WAGA' && $e['ml'] > 0 && !$inPeriod($e['date'])) { if (strcmp($e['date'], $fromIso) < 0) $prevWeight = $e; continue; }
-            if (!$inPeriod($e['date'])) continue;
+        $log = []; $weights = []; $prevWeight = null; $bathTimes = []; $pumps = []; $bottleList = []; $lastBottle = null;
+        foreach ($C['weighings'] as $e) { if (strcmp($e['date'], $fromIso) >= 0) break; $prevWeight = $e; }
+        foreach (array_keys($days) as $iso) for ([$i, $iEnd] = $C['byDate'][$iso] ?? [0, 0]; $i < $iEnd; $i++) {
+            $e = $C['all'][$i];
             $x = &$days[$e['date']];
             $x['entries']++;
             $t = $e['type'];
@@ -226,9 +244,12 @@ final class Report
                 $label = 'Karmienie';
                 $detail = ($e['piersLeft'] > 0 || $e['piersRight'] > 0) ? 'pierś lewa ' . $e['piersLeft'] . ' min · prawa ' . $e['piersRight'] . ' min' : '';
             } elseif (Domain::isMilkType($t)) {
-                $x['bottles']++; $x['milkMl'] += $e['ml']; $x['milkByType'][$t] += $e['ml'];
+                // 5.11.0: mleko mieszane to dwa wiersze z tą samą godziną, ale jedna butelka
+                $same = $lastBottle === $e['ts']; $lastBottle = $e['ts'];
+                if (!$same) $x['bottles']++;
+                $x['milkMl'] += $e['ml']; $x['milkByType'][$t] += $e['ml'];
                 $label = 'Butelka'; $detail = $e['ml'] . ' ml · ' . self::MILK_NAMES[$t];
-                $bottleList[] = $e['ml'];
+                if ($same) $bottleList[count($bottleList) - 1] += $e['ml']; else $bottleList[] = $e['ml'];
             } elseif ($t === 'PIELUCHA_MOKRA') { $x['wet']++; $label = 'Pielucha'; $detail = 'mokra'; }
             elseif ($t === 'PIELUCHA_BRUDNA') { $x['dirty']++; $label = 'Pielucha'; $detail = 'brudna'; }
             elseif ($t === 'ODCIAGANIE') { $x['pumpCount']++; $x['pumpMl'] += $e['ml']; $label = 'Odciąganie'; $detail = $e['ml'] > 0 ? $e['ml'] . ' ml' : ''; $pumps[] = $e; }
@@ -245,8 +266,8 @@ final class Report
                     if ($diff !== null) $detail .= ' (' . ($diff >= 0 ? '+' : '−') . abs($diff) . ' g)';
                 }
             }
-            elseif ($t === 'SEN_START') { $label = 'Zasnął'; }
-            elseif ($t === 'SEN_STOP') { $label = 'Obudził się'; if (isset($sessionByStop[$e['ts']])) $detail = 'sen ' . self::fmtMin($sessionByStop[$e['ts']]); }
+            elseif ($t === 'SEN_START') { $label = 'Zasnął'; if (!empty($e['auto'])) $detail = 'szacunek'; }
+            elseif ($t === 'SEN_STOP') { $label = 'Obudził się'; $detail = !empty($e['auto']) ? 'szacunek' : (isset($C['byStop'][$e['ts']]) ? 'sen ' . self::fmtMin($C['byStop'][$e['ts']]) : ''); }
             unset($x);
             $log[] = ['date' => $e['date'], 'time' => $e['time'], 'type' => $t, 'label' => $label, 'detail' => $detail, 'future' => $e['ts'] > $nowTs];
         }
@@ -261,7 +282,6 @@ final class Report
         $longGap = null; foreach ($gaps as $g) if ($longGap === null || $g['min'] > $longGap['min']) $longGap = $g;
         $longSleep = null;
         foreach ($perSessions as $s) {
-            if (!isset($days[date('Y-m-d', $s['start'])]) && !isset($days[date('Y-m-d', $s['stop'])])) continue;
             if ($longSleep === null || $s['min'] > $longSleep['min']) $longSleep = $s;
         }
         $totals = [
@@ -271,12 +291,12 @@ final class Report
             'avgBottle' => $bottleList ? (int)round(array_sum($bottleList) / count($bottleList)) : 0,
             'wet' => $sum('wet'), 'dirty' => $sum('dirty'), 'pumpCount' => $sum('pumpCount'), 'pumpMl' => $sum('pumpMl'),
             'vitD' => $sum('vitD'), 'baths' => $sum('baths'),
-            'sleepDay' => $sum('sleepDay'), 'sleepNight' => $sum('sleepNight'), 'naps' => $sum('naps'),
+            'sleepDay' => $sum('sleepDay'), 'sleepNight' => $sum('sleepNight'), 'sleepEst' => $sum('sleepEst'), 'sleepCam' => $sum('sleepCam'), 'naps' => $sum('naps'),
             'meals' => $sum('meals'), 'nightMeals' => $sum('nightMeals'),
             'gapAvg' => $gapMins ? (int)round(array_sum($gapMins) / count($gapMins)) : null,
             'gapMax' => $longGap, 'gapMin' => $gapMins ? min($gapMins) : null, 'gapCount' => count($gapMins),
             'longSleep' => $longSleep, 'sleepSessions' => count($perSessions),
-            'sleepIssues' => ['orphanStop' => $orphanStop, 'lostStart' => $lostStart, 'tooLong' => $tooLong],
+            'sleepIssues' => $C['issues'],
         ];
         // średnie liczone na dni z wpisami (dzień bez wpisów to zwykle brak zapisu, nie brak karmień)
         $div = max(1, $activeDays);
@@ -441,9 +461,8 @@ final class Report
         if (!defined('FPDF_FONTPATH')) define('FPDF_FONTPATH', __DIR__ . '/lib/tfpdf/font/');
         require_once __DIR__ . '/lib/tfpdf/tfpdf.php';
         require_once __DIR__ . '/ReportPdf.php';
-        // dwa przebiegi: pierwszy ustala strony początkowe okresów do spisu, drugi rysuje z numerami
-        $p = new ReportPdf($s); $pages = $p->renderSeries($s, []);
-        $p = new ReportPdf($s); $p->renderSeries($s, $pages);
+        // 5.11.0: raporty rysowane raz; po nich sam spis na początku jest rysowany ponownie, już z numerami stron
+        $p = new ReportPdf($s); $p->renderSeries($s);
         return $p->Output('S');
     }
 

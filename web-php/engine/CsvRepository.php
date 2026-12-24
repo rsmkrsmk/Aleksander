@@ -35,7 +35,7 @@ final class CsvRepository implements Repository
         $this->ensureFile();
         $h = @fopen($this->file . '.lock', 'c');
         if ($h) flock($h, LOCK_EX);
-        try { return $fn(); }
+        try { $this->dailyBackup(); return $fn(); }
         finally { if ($h) { flock($h, LOCK_UN); fclose($h); } }
     }
 
@@ -43,7 +43,7 @@ final class CsvRepository implements Repository
     public static function atomicWrite(string $file, string $content): bool
     {
         $tmp = $file . '.tmp' . getmypid();
-        if (@file_put_contents($tmp, $content) === false) { @unlink($tmp); return false; }
+        if (@file_put_contents($tmp, $content) !== strlen($content)) { @unlink($tmp); return false; }
         if (is_file($file)) @chmod($tmp, fileperms($file) & 0777);
         if (!@rename($tmp, $file)) { @unlink($tmp); return false; }
         return true;
@@ -83,17 +83,76 @@ final class CsvRepository implements Repository
             $e['lineIndex'] = $idx;
             $out[] = $e;
         }
-        return $out;
+        return Domain::markAutoSleep($out);
     }
 
     public function append(string $type, DateTimeImmutable $when, int $ml, int $piersLeft = -1, int $piersRight = -1): bool
     {
-        $row = Domain::toCsvRow($type, $when, $ml, $piersLeft, $piersRight);
-        return $this->locked(function () use ($row) {
-            $ok = file_put_contents($this->file, $row, FILE_APPEND) !== false;
-            if ($ok) $this->bumpRevision(false);   // dopisanie na końcu: epoka bez zmian (urządzenie dociąga tylko nowe wiersze)
-            return $ok;
+        return $this->appendMany([[$type, $when, $ml, $piersLeft, $piersRight]]) !== 'fail';
+    }
+
+    /**
+     * 5.11.0: wszystkie wiersze jednego zapisu ida razem, pod jedna blokada i z jedna rewizja.
+     * - Brak konca ostatniej linii (plik wgrany recznie) jest uzupelniany, zeby wiersze sie nie skleily.
+     * - Zapis jest sprawdzany co do bajtu; przy braku miejsca plik wraca do poprzedniej dlugosci i zwracamy 'fail'.
+     * - $key (identyfikator zapisu ze strony) powtorzony w ciagu $ttl s = 'dup': podwojne dotkniecie
+     *   albo ponowienie po „Serwer nie odpowiada” nie dodaje drugiego karmienia.
+     */
+    public function appendMany(array $rows, string $key = '', int $ttl = 5): string
+    {
+        $text = '';
+        foreach ($rows as $r) $text .= Domain::toCsvRow($r[0], $r[1], (int)($r[2] ?? 0), (int)($r[3] ?? -1), (int)($r[4] ?? -1));
+        if ($text === '') return 'fail';
+        return $this->locked(function () use ($text, $key, $ttl) {
+            $kf = dirname($this->file) . '/ostatnie-zapisy.json';
+            $now = time(); $seen = [];
+            if ($key !== '') {
+                $seen = json_decode((string)@file_get_contents($kf), true);
+                if (!is_array($seen)) $seen = [];
+                foreach ($seen as $k => $exp) if ((int)$exp < $now) unset($seen[$k]);
+                if (isset($seen[$key])) return 'dup';
+            }
+            $h = @fopen($this->file, 'r+b');
+            if (!$h) return 'fail';
+            fseek($h, 0, SEEK_END);
+            $size = (int)ftell($h);
+            if ($size > 0) {
+                fseek($h, -1, SEEK_END);
+                if (fread($h, 1) !== "\n") $text = "\n" . $text;
+                fseek($h, 0, SEEK_END);
+            }
+            $n = @fwrite($h, $text);
+            $ok = $n === strlen($text) && fflush($h);
+            if (!$ok) { ftruncate($h, $size); fclose($h); error_log('Zapis wpisu nieudany (brak miejsca?): ' . (int)$n . ' z ' . strlen($text) . ' B'); return 'fail'; }
+            fclose($h);
+            $this->bumpRevision(false);   // dopisanie na końcu: epoka bez zmian (urządzenie dociąga tylko nowe wiersze)
+            if ($key !== '') { $seen[$key] = $now + $ttl; self::atomicWrite($kf, (string)json_encode($seen)); }
+            return 'ok';
         });
+    }
+
+    /* ------------------------ codzienna kopia pliku danych (5.11.0) ------------------------ */
+    public static function backupDir(): string { return dirname(Config::dataFile()) . '/kopie'; }
+
+    /** Przed pierwsza zmiana danego dnia: kopia calego pliku (stan z konca poprzednich dni). Wolane pod blokada. */
+    private function dailyBackup(): void
+    {
+        if ($this->file !== Config::dataFile()) return;
+        $dst = self::backupDir() . '/karmienia-' . date('Y-m-d') . '.csv';
+        if (is_file($dst) || !is_file($this->file) || filesize($this->file) <= strlen(Config::CSV_HEADER) + 2) return;
+        if (!is_dir(self::backupDir()) && !@mkdir(self::backupDir(), 0775, true)) return;
+        $tmp = $dst . '.tmp';
+        if (!@copy($this->file, $tmp) || filesize($tmp) !== filesize($this->file)) { @unlink($tmp); return; }
+        if (!@rename($tmp, $dst)) { @unlink($tmp); return; }
+        $all = self::dailyBackups();
+        foreach (array_slice($all, 0, max(0, count($all) - Config::DAILY_BACKUPS)) as $old) @unlink($old);
+    }
+    /** Lista kopii od najstarszej. */
+    public static function dailyBackups(): array
+    {
+        $l = glob(self::backupDir() . '/karmienia-*.csv') ?: [];
+        sort($l);
+        return $l;
     }
 
     /**
@@ -111,9 +170,11 @@ final class CsvRepository implements Repository
             if ($expect !== null && ($target === null || !Domain::entryMatches($target, $expect))) return ['ok' => false, 'stale' => true];
             $drop = [$entryIndex => true];
             $removed = $target !== null ? [Domain::describeCsvEntry($target)] : [];
-            if ($withMilk && $target !== null && $target['type'] === 'KARMIENIE') {
+            if ($target !== null && $target['type'] === 'KARMIENIE') {
+                $auto = $this->autoSleepRows($lines, $entryIndex, $target);   // 5.11.0: szacowany sen znika razem z karmieniem
+                foreach ($auto as $idx) $drop[$idx] = true;
                 foreach ($lines as $idx => $raw) {
-                    if ($idx === $entryIndex) continue;
+                    if (!$withMilk || $idx === $entryIndex) continue;
                     $e = Domain::parseCsvLine(trim(rtrim((string)$raw, "\r")));
                     if ($e !== null && Domain::isMilkType($e['type']) && $e['date'] === $target['date'] && $e['time'] === $target['time']) {
                         $drop[$idx] = true; $removed[] = Domain::describeCsvEntry($e);
@@ -126,6 +187,27 @@ final class CsvRepository implements Repository
             $this->bumpRevision();
             return ['ok' => true, 'removed' => implode(', ', $removed), 'count' => count($drop)];
         });
+    }
+
+    /**
+     * Wiersze snu dopisane automatycznie do karmienia $feed (indeks $feedIdx): „obudzil sie” 30 min przed
+     * i „zasnal” 60 min po. Gdy o tej samej minucie jest drugie karmienie, zostaja (naleza tez do niego).
+     */
+    private function autoSleepRows(array $lines, int $feedIdx, array $feed): array
+    {
+        $t = Domain::csvDateTimeToDate($feed['date'], $feed['time']);
+        if ($t === null) return [];
+        $want = [];
+        foreach (Domain::autoSleepFor($t) as [$type, $w]) $want[$type] = [$w->format('Y-m-d'), $w->format('H:i')];
+        $out = [];
+        foreach ($lines as $idx => $raw) {
+            if ($idx === $feedIdx) continue;
+            $e = Domain::parseCsvLine(trim(rtrim((string)$raw, "\r")));
+            if ($e === null) continue;
+            if ($e['type'] === 'KARMIENIE' && $e['date'] === $feed['date'] && $e['time'] === $feed['time']) return [];
+            if (isset($want[$e['type']]) && !isset($out[$e['type']]) && $want[$e['type']] === [$e['date'], $e['time']]) $out[$e['type']] = $idx;
+        }
+        return array_values($out);
     }
 
     public function updateFeeding(int $feedLineIndex, DateTimeImmutable $when, int $motherMl, int $modifiedMl): array
@@ -159,12 +241,20 @@ final class CsvRepository implements Repository
             if ($e['date'] === $oldDate && $e['time'] === $oldTime && Domain::isMilkType($e['type'])) $milkIdxToDrop[$idx] = true;
         }
 
+        // 5.11.0: szacowany sen (wpisy automatyczne) przesuwa sie razem z godzina karmienia.
+        $autoIdx = [];
+        if ($when->format('Y-m-d H:i') !== $oldDate . ' ' . $oldTime) {
+            $autoIdx = $this->autoSleepRows($lines, $feedLineIndex, $feed);
+            foreach ($autoIdx as $i) $milkIdxToDrop[$i] = true;
+        }
+
         // 3) Zbuduj nowe wiersze (zachowujac minuty piersi karmienia). Mleko rozbite na
         //    osobne ilosci: >0 => wiersz danego rodzaju. Oba 0 => brak mleka.
         $newFeedRow = rtrim(Domain::toCsvRow('KARMIENIE', $when, 0, $feed['piersLeft'], $feed['piersRight']), "\r\n");
         $newMilkRows = [];
         if ($motherMl > 0)   $newMilkRows[] = rtrim(Domain::toCsvRow('MLEKO_MATKI', $when, $motherMl), "\r\n");
         if ($modifiedMl > 0) $newMilkRows[] = rtrim(Domain::toCsvRow('MLEKO_MODYFIKOWANE', $when, $modifiedMl), "\r\n");
+        if ($autoIdx) foreach (Domain::autoSleepFor($when) as [$type, $w]) $newMilkRows[] = rtrim(Domain::toCsvRow($type, $w, Config::SLEEP_AUTO_MARK), "\r\n");
 
         // 4) Przepisz plik W MIEJSCU — karmienie zostaje na swojej pozycji, stare mleko pary
         //    znika, nowe wiersze mleka wstawiamy TUZ ZA karmieniem.
@@ -180,7 +270,7 @@ final class CsvRepository implements Repository
                 $out[] = $raw;
             }
         }
-        if (!$this->writeLines($header, $out)) return ['ok' => false, 'message' => 'Nie udalo sie zapisac pliku.'];
+        if (!$this->writeLines($header, $out)) return ['ok' => false, 'message' => 'Nie udało się zapisać pliku.'];
         $this->bumpRevision();
         return ['ok' => true, 'message' => 'Zapisano zmiany karmienia.'];
     }
@@ -222,7 +312,7 @@ final class CsvRepository implements Repository
             if (!Domain::validCsvRow($t)) { $skipped++; continue; }   // D2: tylko znane typy i poprawna data
             $out[] = $t; $valid++;
         }
-        if (!$sawHeader) return ['ok' => false, 'backup' => '', 'lines' => 0, 'message' => 'Brak naglowka CSV (spodziewano "data,...").'];
+        if (!$sawHeader) return ['ok' => false, 'backup' => '', 'lines' => 0, 'message' => 'Brak nagłówka CSV (spodziewano „data,…”).'];
         if ($valid === 0) return ['ok' => false, 'backup' => '', 'lines' => 0, 'message' => 'Brak poprawnych wierszy danych.'];
 
         // 2) Kopia zapasowa DOTYCHCZASOWYCH danych (YYYY-MM-DD-HH-MM-SS.bakap) i 3) podmiana — pod blokada.
@@ -234,16 +324,18 @@ final class CsvRepository implements Repository
             $this->bumpRevision();
             return [true, $name];
         });
-        if (!$ok) return ['ok' => false, 'backup' => $backupName, 'lines' => 0, 'message' => 'Nie udalo sie zapisac danych.'];
+        if (!$ok) return ['ok' => false, 'backup' => $backupName, 'lines' => 0, 'message' => 'Nie udało się zapisać danych.'];
 
         return ['ok' => true, 'backup' => $backupName, 'lines' => $valid,
-                'message' => "Przyjeto plik: {$valid} wpisow." . ($skipped > 0 ? " Pominieto {$skipped} niepoprawnych." : '') . ($backupName !== '' ? " Kopia: {$backupName}." : '')];
+                'message' => "Przyjęto plik: {$valid} wpisów." . ($skipped > 0 ? " Pominięto {$skipped} niepoprawnych." : '') . ($backupName !== '' ? " Kopia: {$backupName}." : '')];
     }
 
     public function rawCsv(): string
     {
         if (!is_file($this->file)) return Config::CSV_HEADER . "\n";
-        return (string)file_get_contents($this->file);
+        $raw = (string)file_get_contents($this->file);
+        // 5.11.0: plik wgrany bez konca ostatniej linii — urzadzenie odrzuciloby go w calosci
+        return ($raw !== '' && $raw[strlen($raw) - 1] !== "\n") ? $raw . "\n" : $raw;
     }
 
     // --- Rewizja danych ----------------------------------------------------------
