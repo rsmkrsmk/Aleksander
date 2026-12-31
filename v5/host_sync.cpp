@@ -312,6 +312,13 @@ static bool jsonStr(const char *b, const char *e, const char *key, char *out, si
   return true;
 }
 
+// liczby calkowite (minuty od 1970 nie mieszcza sie dokladnie we float)
+static long jsonInt(const char *b, const char *e, const char *key) {
+  char k[32]; snprintf(k, sizeof k, "\"%s\":", key);
+  const char *p = strstr(b, k);
+  return p && p < e ? strtol(p + strlen(k), nullptr, 10) : 0;
+}
+
 // "camNight":{...} -> "Noc 1.11: zasnął po 9 min · spokój 87% · blok 1 h 03" (data wieczoru)
 static void parseCamNight(const char *json) {
   char line[96] = ""; uint8_t rating = 0;
@@ -375,6 +382,8 @@ static void parseCamDev(const char *json) {
       c.longestBlock = jsonNum(b, e, "longestBlock", &v) ? (int)v : 0;
       c.wakeCount = jsonNum(b, e, "wakeCount", &v) ? (int)v : 0;
       c.cryCount = jsonNum(b, e, "cryCount", &v) ? (int)v : -1;
+      c.sleepMin = jsonNum(b, e, "sleepMin", &v) ? (int)v : 0;
+      c.awakeMin = jsonNum(b, e, "awakeMin", &v) ? (int)v : -1;
       jsonStr(b, e, "strip", c.strip, sizeof c.strip);
       jsonStr(b, e, "cry", c.cry, sizeof c.cry);
       jsonStr(b, e, "cmp", c.cmp, sizeof c.cmp);
@@ -394,7 +403,36 @@ static void parseCamDev(const char *json) {
   portEXIT_CRITICAL(&camMux);
 }
 
-// "camSleep":"polozenie,koniec,znana,od-do|od-do;..." (minuty od 1970) -> CamSleep
+// Jedna noc "polozenie,koniec,flaga,od-do|od-do" (minuty od 1970). Zwraca miejsce, na ktorym skonczyla czytac, albo nullptr.
+static const char *parseNight(const char *p, CamSleepNight &n) {
+  char *e = nullptr;
+  const long placed = strtol(p, &e, 10);
+  if (*e != ',') return nullptr;
+  const long end = strtol(e + 1, &e, 10);
+  if (*e != ',') return nullptr;
+  const long flag = strtol(e + 1, &e, 10);
+  if (*e != ',') return nullptr;
+  n.placed = static_cast<int32_t>(placed * 60);
+  n.end = static_cast<int32_t>(end * 60);
+  n.known = flag != 0;
+  n.open = false;
+  n.n = 0;
+  do {
+    const long a = strtol(e + 1, &e, 10);
+    if (*e != '-') break;
+    const long b = strtol(e + 1, &e, 10);
+    if (n.n < CAM_SLEEP_SEGS) {
+      n.from[n.n] = static_cast<int32_t>(a * 60);
+      n.to[n.n] = static_cast<int32_t>(b * 60);
+      ++n.n;
+    } else {
+      n.to[n.n - 1] = static_cast<int32_t>(b * 60);   // wiecej przerw niz miejsca: ostatni odcinek siega dalej
+    }
+  } while (*e == '|');
+  return e;
+}
+
+// "camSleep":"noc;noc;..." -> CamSleep (flaga: koniec nocy znany)
 static CamSleep camSleep;
 static void parseCamSleep(const char *json) {
   static CamSleep c;
@@ -402,32 +440,10 @@ static void parseCamSleep(const char *json) {
   const char *p = strstr(json, "\"camSleep\":\"");
   if (p) {
     p += 12;
-    while (*p && *p != '"' && c.n < CAM_SLEEP_NIGHTS) {
-      CamSleepNight &n = c.night[c.n];
-      char *e = nullptr;
-      const long placed = strtol(p, &e, 10);
-      if (*e != ',') break;
-      const long end = strtol(e + 1, &e, 10);
-      if (*e != ',') break;
-      const long known = strtol(e + 1, &e, 10);
-      if (*e != ',') break;
-      n.placed = static_cast<int32_t>(placed * 60);
-      n.end = static_cast<int32_t>(end * 60);
-      n.known = known != 0;
-      n.n = 0;
-      do {
-        const long a = strtol(e + 1, &e, 10);
-        if (*e != '-') break;
-        const long b = strtol(e + 1, &e, 10);
-        if (n.n < CAM_SLEEP_SEGS) {
-          n.from[n.n] = static_cast<int32_t>(a * 60);
-          n.to[n.n] = static_cast<int32_t>(b * 60);
-          ++n.n;
-        } else {
-          n.to[n.n - 1] = static_cast<int32_t>(b * 60);   // wiecej przerw niz miejsca: ostatni odcinek siega dalej
-        }
-      } while (*e == '|');
-      if (n.n) ++c.n;
+    while (*p && *p != '"' && c.n < CAM_SLEEP_NIGHTS - 1) {   // ostatnie miejsce czeka na noc na zywo
+      const char *e = parseNight(p, c.night[c.n]);
+      if (!e) break;
+      if (c.night[c.n].n) ++c.n;
       if (*e != ';') break;
       p = e + 1;
     }
@@ -441,6 +457,47 @@ void hostCamSleep(CamSleep &out) {
   portENTER_CRITICAL(&camMux);
   memcpy(&out, &camSleep, sizeof out);
   portEXIT_CRITICAL(&camMux);
+}
+
+// "camLive":"noc" (flaga: spi w tej chwili) i "live":{...} -> lozeczko teraz
+static UiLive camLive;
+static CamSleepNight liveNight;
+static bool liveHas = false;
+static void parseLive(const char *json) {
+  UiLive v;
+  CamSleepNight n;
+  memset(&n, 0, sizeof n);
+  bool has = false;
+  const char *b = strstr(json, "\"live\":{");
+  const char *e = b ? strchr(b, '}') : nullptr;
+  if (b && e) {
+    b += 7;
+    auto at = [&](const char *key) { return static_cast<int32_t>(jsonInt(b, e, key) * 60); };
+    v.st = static_cast<uint8_t>(jsonInt(b, e, "st"));
+    v.alarm = static_cast<uint8_t>(jsonInt(b, e, "alarm"));
+    v.tg = jsonInt(b, e, "tg") != 0;
+    v.since = at("since"); v.soon = at("soon"); v.cry = at("cry"); v.alarmAt = at("alarmAt");
+  }
+  const char *p = strstr(json, "\"camLive\":\"");
+  if (p && p[11] != '"') {
+    has = parseNight(p + 11, n) != nullptr;
+    n.open = n.known && n.n > 0;
+    n.known = true;
+  }
+  portENTER_CRITICAL(&camMux);
+  camLive = v;
+  liveNight = n;
+  liveHas = has;
+  portEXIT_CRITICAL(&camMux);
+}
+
+bool hostCamLive(UiLive &live, CamSleepNight &night) {
+  portENTER_CRITICAL(&camMux);
+  live = camLive;
+  night = liveNight;
+  const bool has = liveHas;
+  portEXIT_CRITICAL(&camMux);
+  return has;
 }
 
 void hostCamDev(UiCam &out) {
@@ -480,6 +537,7 @@ static bool fetchStatusSettings() {
     parseCamNight(reinterpret_cast<const char *>(b.p));
     parseCamDev(reinterpret_cast<const char *>(b.p));
     parseCamSleep(reinterpret_cast<const char *>(b.p));
+    parseLive(reinterpret_cast<const char *>(b.p));
   }
   const bool ok = st == 200 && b.len;
   b.release();

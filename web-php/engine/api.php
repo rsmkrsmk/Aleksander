@@ -117,7 +117,7 @@ function saveRows(Repository $repo, array $rows, string $okMessage): void
 function camViews(array $entries): array
 {
     try {
-        $an = SleepStats::analyses($entries, 16);
+        $an = SleepStats::rated($entries, 16);
         $camNight = null;
         foreach (array_reverse($an) as $a) if (!empty($a['metrics']['complete'])) { $camNight = SleepStats::brief($a); break; }
         return [$camNight, SleepStats::device($entries, $an)];
@@ -153,7 +153,7 @@ function nightsSettingsStamp(): int
 {
     clearstatcache();
     $mt = static fn($f) => is_file($f) ? filemtime($f) . ':' . filesize($f) : '-';
-    return crc32($mt(SleepNights::dir() . '/index.json') . '|' . $mt(Config::settingsFile())) & 0x7fffffff;
+    return crc32($mt(SleepNights::dir() . '/index.json') . '|' . $mt(Config::settingsFile()) . '|' . Live::stamp(time())) & 0x7fffffff;
 }
 
 function statusCacheKey(Repository $repo, string $timePart): string
@@ -227,7 +227,7 @@ function handle_api(string $route, string $method, Repository $repo): void
             try {
                 if ($route === 'report-info') sendJson(200, Report::seriesInfo($entries, $range, $fromS, $toS, $now));
                 @set_time_limit(300);
-                $s = Report::series($entries, $range, $fromS, $toS, $now, static fn() => SleepStats::analyses($entries, 400));
+                $s = Report::series($entries, $range, $fromS, $toS, $now, static fn() => SleepStats::rated($entries, 400));
                 $pdf = Report::pdfSeries($s);
                 $fname = $s['file'];
             } catch (InvalidArgumentException $e) {
@@ -246,7 +246,7 @@ function handle_api(string $route, string $method, Repository $repo): void
         if ($route === 'report-info') sendJson(200, Report::info(Report::build($entries, $range, $date, $now)));
         @set_time_limit(120);
         try {
-            $d = Report::build($entries, $range, $date, $now, static fn() => SleepStats::analyses($entries, 400));
+            $d = Report::build($entries, $range, $date, $now, static fn() => SleepStats::rated($entries, 400));
             $pdf = Report::pdf($d);
         } catch (Throwable $e) {
             error_log('Raport PDF: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
@@ -317,7 +317,7 @@ function handle_api(string $route, string $method, Repository $repo): void
         // 5.11.0: sen wg kamery z ostatnich 16 nocy (firmware 5.7.0+): „polozenie,koniec,znana pobudka,od-do|od-do;…” w minutach od 1970
         $camSleep = implode(';', array_map(static fn($n) => intdiv($n['placed'], 60) . ',' . intdiv($n['end'], 60) . ',' . ($n['known'] ? 1 : 0) . ','
             . implode('|', array_map(static fn($x) => intdiv($x[0], 60) . '-' . intdiv($x[1], 60), $n['segs'])), SleepStats::cameraSleep($entries, 16)));
-        $body = ['sleepTelegram' => $repo->loadSettings()['sleepTelegram'], 'camNight' => $camNight, 'camDev' => $camDev, 'camSleep' => $camSleep];
+        $body = ['sleepTelegram' => $repo->loadSettings()['sleepTelegram'], 'camNight' => $camNight, 'camDev' => $camDev, 'camSleep' => $camSleep] + Live::device($now->getTimestamp());
         if (!$camErr) cachePut('device', $key, $body);   // blad analizy nie zostaje w pamieci na godzine
         sendJson(200, $body);
     }
@@ -328,7 +328,7 @@ function handle_api(string $route, string $method, Repository $repo): void
         $key = statusCacheKey($repo, date('Y-m-d H:i'));
         if (($c = cacheGet('status', $key, 15)) !== null) sendJson(200, $c);
         $entries = $repo->allEntries();
-        $cam = SleepStats::cameraSleep($entries, 16);
+        $cam = SleepStats::cameraSleepNow($entries, $now->getTimestamp(), 16);
         $latest = Domain::loadLatestEntries($entries, $now, $cam);
         $ageDays = Domain::calculateAgeDays($now);
         $ww = Domain::wakeWindowMinutes($ageDays);
@@ -416,6 +416,8 @@ function handle_api(string $route, string $method, Repository $repo): void
             // ostatnia noc z kamery w skrócie i widok "Noc z kamery" urządzenia (jedno wywołanie analyses)
             'camNight' => $camNight,
             'camDev' => $camDev,
+            'live' => Live::view($now->getTimestamp()),                    // 5.12.0: co się dzieje w łóżeczku teraz
+            'camFeeds' => SleepStats::feedSuggestions($entries),          // 5.12.0: nocne wyjęcia z łóżeczka bez wpisu
             'mdns' => 'karmienie.local', 'undoWindowSec' => 60,
             'freeHeap' => 0, 'totalHeap' => 0, 'freePsram' => 0, 'totalPsram' => 0, 'maxAlloc' => 0,
             'uptimeSec' => 0, 'cpuLoad' => 0, 'minFreeHeap' => 0, 'rssi' => 0, 'httpRequests' => 0,
@@ -451,7 +453,7 @@ function handle_api(string $route, string $method, Repository $repo): void
     if ($route === 'sleep-sessions' && $method === 'GET') {
         $all = $repo->allEntries(); $days = max(1, min(1500, (int)param('days', '60')));
         $from = $now->getTimestamp() - $days * 86400; $out = [];
-        foreach (Domain::sleepSessions($all, $now->getTimestamp(), SleepStats::cameraSleep($all)) as $s) {
+        foreach (Domain::sleepSessions($all, $now->getTimestamp(), SleepStats::cameraSleepNow($all, $now->getTimestamp())) as $s) {
             if ($s['stop'] >= $from) $out[] = [$s['start'], $s['stop'], $s['src'][0], $s['est'], $s['open'] ? 1 : 0];
         }
         sendJson(200, ['now' => $now->getTimestamp(), 'sessions' => $out]);
@@ -630,10 +632,34 @@ function handle_api(string $route, string $method, Repository $repo): void
         [$code, $obj] = SleepNights::receive($raw);
         sendJson($code, $obj);
     }
+    // 5.12.0: kanał na żywo z t620 (co minutę w nocy), patrz engine/Live.php
+    if ($route === 'live' && $method === 'POST') {
+        $raw = !empty($_FILES['file']['tmp_name']) && is_uploaded_file($_FILES['file']['tmp_name'])
+            ? (string)file_get_contents($_FILES['file']['tmp_name']) : (string)($_POST['dane'] ?? file_get_contents('php://input'));
+        [$code, $obj] = Live::receive($raw, $repo->allEntries(), $now->getTimestamp());
+        sendJson($code, $obj);
+    }
+    if ($route === 'live' && $method === 'GET') sendJson(200, ['live' => Live::view($now->getTimestamp())]);
+    // 5.12.0: „to nie karmienie” przy propozycji z kamery
+    if ($route === 'cam-feed-dismiss' && $method === 'POST') {
+        $from = (int)param('from', '0');
+        if ($from <= 0 || !SleepStats::dismissFeed($from)) sendJson(400, ['message' => 'Nie zapisano. Spróbuj ponownie.']);
+        sendJson(200, ['message' => 'Zapamiętane: to nie karmienie.']);
+    }
+    // 5.12.0: surowy plik nocy z t620 (same liczby) — do strojenia progów na prawdziwych nocach
+    if ($route === 'sleep-raw' && $method === 'GET') {
+        $night = (string)param('night', ''); $f = SleepNights::dir() . '/noc_' . $night . '.json';
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $night) || !is_file($f)) sendJson(404, ['message' => 'Brak danych tej nocy.']);
+        header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store, max-age=0');
+        readfile($f); exit;
+    }
     if ($route === 'sleep-nights' && $method === 'GET') {
         $nights = SleepNights::recent((int)param('days', '14'));
-        $an = SleepStats::analyses($repo->allEntries(), max(1, count($nights) + 1));
-        foreach ($nights as &$n) if (isset($an[$n['night']])) $n['brief'] = SleepStats::brief($an[$n['night']]);
+        $an = SleepStats::rated($repo->allEntries(), max(1, count($nights) + 1));
+        foreach ($nights as &$n) {
+            if (isset($an[$n['night']])) { $n['brief'] = SleepStats::brief($an[$n['night']]); $n['rating'] = $n['brief']['rating']; $n['quietPct'] = $n['brief']['quietPct']; }
+            elseif ($n['rating'] !== 'brak-danych') $n['rating'] = 'umiarkowana';    // indeks sprzed 5.12.0 ma stare oceny
+        }
         unset($n);
         sendJson(200, ['nights' => $nights]);
     }
@@ -641,7 +667,7 @@ function handle_api(string $route, string $method, Repository $repo): void
         $night = (string)param('night', '');
         $d = SleepNights::detail($night);
         if ($d === null) sendJson(404, ['message' => 'Brak danych tej nocy.']);
-        $an = SleepStats::analyses($repo->allEntries(), 1, $night);
+        $an = SleepStats::rated($repo->allEntries(), 1, $night);
         $d['analysis'] = $an[$night] ?? null;
         $d['avgHeat'] = SleepStats::avgHeat($night);
         sendJson(200, $d);

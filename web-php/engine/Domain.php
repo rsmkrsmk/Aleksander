@@ -360,7 +360,7 @@ final class Domain
             $k = count($n['segs']);
             foreach ($n['segs'] as $i => [$a, $b]) {
                 $min = intdiv($b - $a, 60);
-                $c = ['start' => $a, 'stop' => $b, 'min' => $min, 'open' => false, 'src' => 'kamera', 'est' => 0];
+                $c = ['start' => $a, 'stop' => $b, 'min' => $min, 'open' => !empty($n['open']) && $i === $k - 1, 'src' => 'kamera', 'est' => 0];   // open: noc na żywo (Live)
                 if ($tail !== null && $i === $k - 1 && $b === $n['end']) {   // spi dalej po koncu pracy kamery
                     $c['stop'] = $tail['stop']; $c['min'] = $min + $tail['min']; $c['open'] = $tail['open']; $c['est'] = $tail['est']; $tail = null;
                 }

@@ -722,7 +722,7 @@ static int uiWtPref = 0;   // wybrany widok wagi — zachowany przy przebudowie 
 // Strona "Sen": widok A (sen miedzy karmieniami, 14 nocy) i B (noc z kamery), przelaczane dotknieciem.
 static lv_obj_t *uiSnViewA = nullptr, *uiSnViewB = nullptr, *uiSnSub = nullptr, *uiSnDot[2] = {nullptr, nullptr};
 static int uiSnShown = 0, uiSnPref = 0;
-static char uiSnSubB[48];
+static char uiSnSubB[72];
 static lv_point_precise_t uiWtMedPts[41];
 static lv_point_precise_t uiWtActPts[UI_WPTS];
 static void ui_page_reset(int page) {
@@ -1116,7 +1116,7 @@ static void ui_build_weight(const UiModel &m, bool anim) {
 }
 
 // ----------------------------- STRONA 4: SEN ----------------------------------
-static lv_color_t ui_cam_color(int r) { return r == 1 ? P.acc : r == 2 ? P.sun : r == 3 ? P.feed : P.faint; }
+static lv_color_t ui_cam_color(int r) { return r == 1 ? P.acc : r == 2 ? P.sleep : r == 3 ? P.feed : P.faint; }
 static void ui_sleep_toggle() {
   if (!uiSnViewA || !uiSnViewB) return;
   uiSnShown ^= 1;
@@ -1201,21 +1201,21 @@ static void ui_sleep_view_cam(lv_obj_t *p, const UiModel &m, bool anim) {
   else if (c.sleepFrom[0]) snprintf(sub, sizeof sub, "sen %s – %s", c.sleepFrom, c.sleepTo);
   else sub[0] = 0;
   ui_label(p, sub, &ui_f13, P.muted, 24, 88, 432);
-  static const char *rn[5] = {"", "noc spokojna", "noc umiarkowana", "noc niespokojna", "mało danych"};
+  static const char *rn[5] = {"", "spokojniejsza", "typowa noc", "mniej spokojna", "mało danych"};   // wzgledem 14 poprzednich nocy
   const lv_color_t rc = ui_cam_color(c.rating);
   ui_box(p, 330, 66, 10, 10, 5, rc);
   ui_label(p, rn[c.rating <= 4 ? c.rating : 4], &ui_f13, P.ink2, 346, 60, 112);
 
-  // pasek nocy 18:30-06:00: niebieski = spokoj, zolty = ruch (im mocniejszy, tym wiecej), szary = poza lozeczkiem
-  const int cw = 18, x0 = 33, sy = 118, sh = 30;
+  // pasek nocy 18:30-08:00: fioletowy = spokoj (jasniejszy: wiecej poruszania), zolty = duzo ruchu, szary = poza lozeczkiem
+  const int cw = 16, x0 = 24, sy = 118, sh = 30;
   for (int k = 0; k < UI_CAM_CELLS; ++k) {
     const char ch = c.strip[k];
     const int x = x0 + k * cw;
     if (ch == 'o') {   // poza lozeczkiem (np. karmienie): pusta ramka
       lv_obj_t *o = ui_box(p, x, sy, cw - 2, sh, 4, P.card, LV_OPA_TRANSP);
       lv_obj_set_style_border_width(o, 2, 0); lv_obj_set_style_border_color(o, P.muted, 0);
-    } else if (ch == '0') ui_box(p, x, sy, cw - 2, sh, 4, P.sleep);
-    else if (ch > '0' && ch <= '9') ui_box(p, x, sy, cw - 2, sh, 4, P.sun, (lv_opa_t)(95 + (ch - '0') * 17));
+    } else if (ch >= '0' && ch < '6') ui_box(p, x, sy, cw - 2, sh, 4, P.sleep, (lv_opa_t)(255 - (ch - '0') * 26));   // zwykle poruszanie sie przez sen
+    else if (ch >= '6' && ch <= '9') ui_box(p, x, sy, cw - 2, sh, 4, P.sun, (lv_opa_t)(150 + (ch - '6') * 35));      // >= 12 min z ruchem w polgodzinie
     else ui_box(p, x, sy, cw - 2, sh, 4, P.brd, 90);
     if (c.cry[k] == '1') ui_dot(p, x + (cw - 2) / 2, sy - 7, 4, P.danger);
   }
@@ -1229,17 +1229,17 @@ static void ui_sleep_view_cam(lv_obj_t *p, const UiModel &m, bool anim) {
   };
   const int sx0 = cellX(c.sleepFrom), sx1 = cellX(c.sleepTo);
   if (sx0 >= 0 && sx1 > sx0) ui_box(p, sx0, sy + sh + 3, sx1 - sx0, 3, 1, P.acc);
-  static const char *hl[6] = {"19", "21", "23", "1", "3", "5"};
-  for (int i = 0; i < 6; ++i) {
+  static const char *hl[7] = {"19", "21", "23", "1", "3", "5", "7"};
+  for (int i = 0; i < 7; ++i) {
     const int k = 1 + i * 4;
     ui_box(p, x0 + k * cw - 1, sy + sh + 1, 1, 6, 0, P.faint, 160);
     ui_label(p, hl[i], &ui_f13, P.faint, x0 + k * cw - 15, sy + sh + 8, 30, LV_TEXT_ALIGN_CENTER);
   }
   // legenda
   {
-    int lx = 33; const int ly = sy + sh + 28;
+    int lx = 24; const int ly = sy + sh + 28;
     const lv_color_t lc[4] = {P.sleep, P.sun, P.muted, P.acc};
-    const char *lt[4] = {"spokój", "ruch", "poza łóżeczkiem", "sen"};
+    const char *lt[4] = {"spokojnie", "dużo ruchu", "poza łóżeczkiem", "sen"};
     for (int i = 0; i < 4; ++i) {
       lv_obj_t *sw = ui_box(p, lx, ly + 4, i == 3 ? 14 : 10, i == 3 ? 3 : 10, 3, lc[i], i == 2 ? LV_OPA_TRANSP : LV_OPA_COVER);
       if (i == 2) { lv_obj_set_style_border_width(sw, 2, 0); lv_obj_set_style_border_color(sw, P.muted, 0); }
@@ -1258,6 +1258,15 @@ static void ui_sleep_view_cam(lv_obj_t *p, const UiModel &m, bool anim) {
   else s3[0] = 0;
   const char *ks[3] = {"spokój", "najdłuższy blok", "przebudzenia"};
   const char *vs[3] = {v1, v2, v3}; const char *ss[3] = {"czasu w łóżeczku", "bez ruchu", s3};
+  char v1b[16], s1[32], v3b[16], s3b[40];
+  if (c.sleepMin > 0) {   // strona 5.12.0+: sen i czuwanie w lozeczku zamiast samego "bez ruchu"
+    ui_fmt_hm(v1b, sizeof v1b, c.sleepMin); snprintf(s1, sizeof s1, "spokojny: %d%%", c.quietPct);
+    ks[0] = "sen w łóżeczku"; vs[0] = v1b; ss[0] = s1;
+  }
+  if (c.awakeMin >= 0) {
+    ui_fmt_hm(v3b, sizeof v3b, c.awakeMin); snprintf(s3b, sizeof s3b, "%d×%s%s", c.wakeCount, s3[0] ? ", " : "", s3);
+    ks[2] = "czuwanie"; vs[2] = v3b; ss[2] = s3b;
+  }
   for (int i = 0; i < 3; ++i) {
     const int x = 24 + i * 144;
     ui_box(p, x, 196, 134, 62, 18, P.card2);
@@ -1288,7 +1297,16 @@ static void ui_build_sleep(const UiModel &m, bool anim) {
   uiSnSub = ui_label(p, "między karmieniami, ostatnie 14 nocy", &ui_f13, P.muted, 22, 36, 380);
   if (!m.cam.ok) { ui_sleep_view_diary(p, m, anim); return; }
   // dwa widoki w tym samym miejscu; przelacza je dotkniecie (jak na stronie Waga)
-  snprintf(uiSnSubB, sizeof uiSnSubB, "z kamery, noc %s", m.cam.night);
+  {
+    static const char *st[5] = {"", "śpi od", "nie śpi od", "zasypia od", "poza łóżeczkiem od"};
+    const UiLive &v = m.live;
+    const time_t t = v.alarm ? v.alarmAt : v.since;
+    struct tm tt = {};
+    if (t) localtime_r(&t, &tt);
+    if (v.alarm) snprintf(uiSnSubB, sizeof uiSnSubB, "noc %s · teraz brak obrazu od %02d:%02d", m.cam.night, tt.tm_hour, tt.tm_min);
+    else if (v.st >= 1 && v.st <= 4 && t) snprintf(uiSnSubB, sizeof uiSnSubB, "noc %s · teraz %s %02d:%02d", m.cam.night, st[v.st], tt.tm_hour, tt.tm_min);
+    else snprintf(uiSnSubB, sizeof uiSnSubB, "z kamery, noc %s", m.cam.night);
+  }
   uiSnViewA = ui_box(p, 0, 0, 480, 342, 0, P.bg, LV_OPA_TRANSP);
   uiSnViewB = ui_box(p, 0, 0, 480, 342, 0, P.bg, LV_OPA_TRANSP);
   lv_obj_t *vs[2] = {uiSnViewA, uiSnViewB};

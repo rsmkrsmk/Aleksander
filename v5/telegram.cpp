@@ -140,6 +140,26 @@ bool telegramSendDocument(const uint8_t *data, size_t len, const char *fileName)
   return r.status == 200;
 }
 
+// 5.8.0: brak obrazu z kamery w nocy. Jedna wiadomosc na awarie i jedna po powrocie; milczy, gdy alarm wysyla sam t620 (tg).
+void telegramCheckCamera(const UiLive &v, bool timeValid) {
+  static int32_t sentAt = 0;
+  if (!timeValid || v.tg) return;
+  if (v.alarm) {
+    if (sentAt) return;
+    sentAt = v.alarmAt ? v.alarmAt : 1;
+    const time_t t = sentAt;
+    struct tm tt;
+    localtime_r(&t, &tt);
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s od %02d:%02d. Ta noc nie będzie w pełni zapisana — sprawdź zasilanie i Wi-Fi.",
+             v.alarm == 2 ? "Serwer domowy (t620) nie odpowiada" : "Kamera przy łóżeczku nie przesyła obrazu", tt.tm_hour, tt.tm_min);
+    telegramQueue(msg);
+  } else if (sentAt && v.st >= 1 && v.st <= 5) {
+    sentAt = 0;
+    telegramQueue("Kamera przy łóżeczku znowu działa.");
+  }
+}
+
 void telegramCheckSleep(const SleepState &s, bool enabled, bool timeValid, time_t now) {
   static time_t anchor = 0;
   static bool sentWindow = false, sentOver = false;

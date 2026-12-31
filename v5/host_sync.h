@@ -24,6 +24,8 @@ bool hostCamNight(char *line, size_t n, uint8_t *rating);
 void hostCamDev(UiCam &out);
 // 5.7.0: sen wg kamery z ostatnich 16 nocy ("camSleep" w /api/device, strona 5.11.0+); out.n = 0 gdy brak.
 void hostCamSleep(CamSleep &out);
+// 5.8.0: lozeczko teraz ("live") i noc na zywo ("camLive") z /api/device, strona 5.12.0+. Zwraca true, gdy jest noc na zywo.
+bool hostCamLive(UiLive &live, CamSleepNight &night);
 
 struct HostDiag {
   long revLocal, revRemote;

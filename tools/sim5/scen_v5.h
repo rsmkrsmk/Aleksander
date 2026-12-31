@@ -30,6 +30,8 @@ static void scenario_build(const char *sc) {
     while (cf && (ch = fgetc(cf)) != EOF) j.push_back((char)ch);
     if (cf) fclose(cf);
     j.push_back(0); parseCamSleep(j.data()); hostCamSleep(cs); in.cam = &cs;
+    static UiLive lv; static CamSleepNight ln;   // lozeczko teraz (firmware 5.8.0)
+    parseLive(j.data()); if (hostCamLive(lv, ln)) camAddLive(cs, ln, in.now); in.live = &lv;
   }
 #endif
   if (getenv("WT")) w.tempNow = atoi(getenv("WT"));

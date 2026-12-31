@@ -325,6 +325,7 @@ function render(data){
   fillMini('feedTime','feedDesc',data.lastFeeding,null,false);
   fillMini('milkTime','milkDesc',data.lastMilk,null,true);
 
+  renderCrib(data);
   // motyw wg pory (o ile użytkownik nie wybrał ręcznie)
   if(!themeManual)applyTheme(data.night?'night':'day');
 
@@ -1158,7 +1159,8 @@ function renderSleep(){
    Sekcja "Jakość snu nocą": wybrana noc — zasypianie, pasek nocy (ruch, dźwięk, położenia,
    karmienia), kafelki, mapa ruchu w czasie ze strefami, rytm. Niżej: kobierzec nocy i wpływ dnia.
    ============================================================================ */
-const CAM_RATING={spokojna:{t:'spokojna',c:'var(--acc)'},umiarkowana:{t:'umiarkowana',c:'var(--sun)'},niespokojna:{t:'niespokojna',c:'var(--feed)'},'brak-danych':{t:'mało danych z kamery',c:'var(--faint)'}};
+/* 5.12.0: ocena względem 14 poprzednich nocy (klucze bez zmian, bo czyta je też starsze urządzenie) */
+const CAM_RATING={spokojna:{t:'spokojniejsza niż zwykle',c:'var(--acc)'},umiarkowana:{t:'typowa',c:'var(--sleep)'},niespokojna:{t:'mniej spokojna niż zwykle',c:'var(--feed)'},'brak-danych':{t:'mało danych z kamery',c:'var(--faint)'}};
 const camState={t:0,nights:[],sel:null,detail:{},heatMode:'noc',heatHour:'all',stats:null,statsT:0};
 const SETTLE_TXT={ok:'',aktywny:'sen aktywny — nie da się oszacować',niepewne:'nie da się ustalić (mało danych)',przerwane:'przerwane',brak:'brak położenia'};
 function camNightLabel(iso){const d=new Date(iso+'T12:00:00'),n=new Date(d.getTime()+86400000);const mo=['sty','lut','mar','kwi','maj','cze','lip','sie','wrz','paź','lis','gru'];return d.getMonth()===n.getMonth()?`${d.getDate()}/${n.getDate()} ${mo[n.getMonth()]}`:`${d.getDate()} ${mo[d.getMonth()]} / ${n.getDate()} ${mo[n.getMonth()]}`}
@@ -1203,25 +1205,46 @@ async function renderNightStats(force){
   let st=null;try{st=await request('/api/sleep-stats?days=120')}catch(e){}
   camState.statsT=Date.now();
   const sig=JSON.stringify(st);if(!force&&sig===camState.statsSig&&host.childElementCount)return;camState.statsSig=sig;camState.stats=st;
+  drawNightFeeds();drawNightLie();
   if(!st||!st.last){host.replaceChildren(bcalElem('p','empty','Statystyki nocy pojawią się po pierwszej nocy z kamery (serwer domowy wysyła dane co rano).'));drawNightCarpet();drawInfluence();return}
   const L=st.last,r=CAM_RATING[L.rating]||CAM_RATING['brak-danych'];
   const wrap=bcalElem('div','ns');
   const head=bcalElem('div','ns-head');head.style.setProperty('--rc',r.c);
   head.append(bcalElem('div','ns-title','Noc '+camNightLabel(L.night)),bcalElem('span','cam-rate',r.t));
-  wrap.append(head,nightOnsetLine(L));
+  wrap.append(head);const why=nightWhy(L);if(why)wrap.append(why);wrap.append(nightOnsetLine(L));
   const g=bcalElem('div','wg-stats ns-tiles');
   g.append(
-    camTile('Spokojny sen',camHM(L.quietMin),`z ${camHM(L.sleepMin)} w łóżeczku`),
-    camTile('Najdłuższy blok',camHM(L.longestBlock),`1. połowa ${camHM(L.blockHalf1)} · 2. ${camHM(L.blockHalf2)}`),
-    camTile('Przebudzenia',String(L.wakeCount),L.firstWake?`pierwsze ${camClock(L.firstWake)}`:'bez dłuższych'),
-    camTile('Płacz',L.cryMin==null?'—':camNum(L.cryMin,1)+' min',L.cryMin==null?'brak dźwięku z kamery':`${L.cryCount} ${L.cryCount===1?'epizod':'epizody'}`),
+    camTile('Sen w łóżeczku',camHM(L.sleepMin),`w tym spokojny ${camHM(L.quietMin)} (${camNum(L.quietPct)}%)`),
+    camTile('Czuwanie',camHM(L.awakeMin),L.wakeCount?`${L.wakeCount}×, pierwsze ${camClock(L.firstWake)}`:'bez dłuższego'),
+    camTile('Najdłuższy blok',camHM(L.longestBlock),`bez ruchu; 1. połowa ${camHM(L.blockHalf1)} · 2. ${camHM(L.blockHalf2)}`),
+    camTile('Płacz',L.cryMin==null?'—':camNum(L.cryMin,1)+' min',L.cryMin==null?'brak dźwięku z kamery':`${L.cryCount} ${L.cryCount===1?'epizod':L.cryCount%10>=2&&L.cryCount%10<=4&&(L.cryCount<10||L.cryCount>20)?'epizody':'epizodów'}`),
+    camTile('Uspokojenie',sootheShort(L.soothe),sootheSub(L.soothe)),
     camTile('Zmiany pozycji',L.positions==null?'—':String(L.positions),'między spokojnymi blokami'),
     camTile('Rytm',L.cycleMin?`co ${L.cycleMin} min`:'—',L.cycleMin?'typowy odstęp aktywności':'brak wyraźnego rytmu'));
   wrap.append(g);
   if(st.weeks&&st.weeks.length)wrap.append(bcalElem('div','eyebrow cam-sub','Tydzień do tygodnia'),nightWeeks(st));
-  wrap.append(bcalElem('p','chart-note wg-foot','Na podstawie ruchu i dźwięku w łóżeczku — orientacyjnie, to nie jest pomiar faz snu. Strzałka pojawia się, gdy w obu tygodniach są co najmniej 4 noce.'));
+  wrap.append(bcalElem('p','chart-note wg-foot','Na podstawie ruchu i dźwięku w łóżeczku — orientacyjnie, to nie jest pomiar faz snu. Poruszanie się przez sen liczy się jako sen, a czuwanie to co najmniej 5 minut prawie ciągłego ruchu. Tygodnie są porównywane w stałych godzinach 20:00–6:00. Strzałka pojawia się, gdy w obu tygodniach są co najmniej 4 noce.'));
   host.replaceChildren(wrap);
   drawNightCarpet();drawInfluence();
+}
+/* dlaczego taka ocena: wartości tej nocy i zwykłe (mediana 14 poprzednich nocy, godziny 20:00–6:00) */
+function nightWhy(L){
+  if(L.rating==='brak-danych')return null;
+  if(!L.vsUsual)return bcalElem('p','ns-why','Ocena pojawi się po 5 nocach do porównania.');
+  const b=L.vsUsual.by||{},p=[];
+  if(b.awakeMin)p.push(`czuwanie ${Math.round(b.awakeMin.v)} min (zwykle ${Math.round(b.awakeMin.med)})`);
+  if(b.calmPct)p.push(`spokojna część snu ${Math.round(b.calmPct.v)}% (zwykle ${Math.round(b.calmPct.med)}%)`);
+  if(b.wakes)p.push(`wybudzenia ${b.wakes.v} (zwykle ${camNum(b.wakes.med,b.wakes.med%1?1:0)})`);
+  return bcalElem('p','ns-why','W godzinach 20:00–6:00: '+p.join(', ')+'.');
+}
+/* uspokajanie (9): co skończyło czuwanie i płacz */
+const sootheShort=q=>!q?'—':q.known?`${q.self}× sam`:(q.feed?`${q.feed}×`:'—');
+function sootheSub(q){
+  if(!q)return '';
+  if(!q.known)return (q.feed?'karmieniem; ':'')+'reszta po aktualizacji serwera domowego';
+  const p=[];if(q.selfMin!=null)p.push(`zwykle po ${q.selfMin} min`);if(q.parent)p.push(`rodzic ${q.parent}×`);if(q.feed)p.push(`karmienie ${q.feed}×`);
+  if(q.reactMin!=null&&(q.parent||q.feed))p.push(`po ${q.reactMin} min`);
+  return p.join(' · ')||'nic do uspokajania';
 }
 function nightOnsetLine(L){
   const box=bcalElem('div','ns-onset');
@@ -1232,13 +1255,13 @@ function nightOnsetLine(L){
   box.style.setProperty('--oc',cls);
   const big=bcalElem('div','ns-on-big');big.append(document.createTextNode(String(L.settleMin)),bcalElem('small','',' min'));
   const t=bcalElem('div','ns-on-col');
-  t.append(bcalElem('div','ns-on-k','zasypianie — '+(L.settleClass||'')),bcalElem('div','ns-on-t',`położony ${camClock(L.placedAt)} → zasnął ${camClock(L.settledAt)}`));
+  t.append(bcalElem('div','ns-on-k','zasypianie — '+(L.settleClass||'')),bcalElem('div','ns-on-t',`położony ${camClock(L.placedAt)} → spokojny od ${camClock(L.settledAt)}`));
   box.append(big,t);return box;
 }
 function nightWeeks(st){
   const weeks=st.weeks,cur=weeks[weeks.length-1],M=st.weekMetrics;
   const tbl=bcalElem('div','ns-weeks');
-  const fmt=(k,v)=>{const m=M[k];if(v==null)return '—';if(m.unit==='clock'){const t=(1110+Math.round(v))%1440;return pad(Math.floor(t/60))+':'+pad(t%60)}if(m.unit==='min'&&k!=='cryMin')return camHM(v);return camNum(v,m.dec)+(m.unit&&m.unit!=='min'?' '+m.unit:(m.unit==='min'?' min':''))};
+  const fmt=(k,v)=>{const m=M[k];if(v==null)return '—';if(m.unit==='clock'){const t=(1110+Math.round(v))%1440;return pad(Math.floor(t/60))+':'+pad(t%60)}if(m.unit==='min'&&k!=='cryMin')return camHM(v);return camNum(v,m.dec)+(m.unit&&m.unit!=='min'?(m.unit==='%'?'':' ')+m.unit:(m.unit==='min'?' min':''))};
   Object.keys(M).forEach(k=>{
     const vals=weeks.map(w=>w.mean[k]);if(vals.every(v=>v==null))return;
     const row=bcalElem('div','nw-row');
@@ -1259,6 +1282,76 @@ function nightWeeks(st){
   });
   const cap=bcalElem('div','nw-cap');cap.textContent=`ten tydzień (od ${cur.from.slice(8,10)}.${cur.from.slice(5,7)}, ${cur.n} ${cur.n===1?'noc':'nocy'}) · wykres: ostatnie ${weeks.length} tyg.`;tbl.append(cap);
   return tbl;
+}
+
+/* ---------- 5.12.0: nocne karmienia (7) i ułożenie w łóżeczku (10, 11) ---------- */
+const clk=v=>{const t=((1110+Math.round(v))%1440+1440)%1440;return pad(Math.floor(t/60))+':'+pad(t%60)};
+const med=a=>{const b=a.slice().sort((x,y)=>x-y),n=b.length;return n?(n%2?b[n>>1]:(b[n/2-1]+b[n/2])/2):null};
+function drawNightFeeds(){
+  const host=$('nightFeedsBox');if(!host)return;const all=(camState.stats&&camState.stats.feeds)||[];
+  const f=all.slice(-90),pts=f.map((x,i)=>({i,x})).filter(p=>p.x.first!=null);
+  if(pts.length<4){host.replaceChildren(bcalElem('p','empty','Wykres pojawi się po kilku nocach z wpisanymi karmieniami.'));return}
+  const W=440,H=190,padL=42,padR=8,padT=14,padB=26,lo=210,hi=870,X=i=>padL+(f.length<2?0:i/(f.length-1))*(W-padL-padR),Y=v=>padT+(Math.min(hi,v)-lo)/(hi-lo)*(H-padT-padB);
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg',role:'img','aria-label':'Pora pierwszego nocnego karmienia noc po nocy'});
+  for(let v=210;v<=870;v+=120){svg.append(svgEl('line',{class:'grid',x1:padL,x2:W-padR,y1:Y(v),y2:Y(v)}));const t=svgEl('text',{class:'axis-txt',x:padL-5,y:Y(v)+3,'text-anchor':'end'});t.textContent=clk(v);svg.append(t)}
+  const line=[];pts.forEach((p,k)=>{const w=pts.slice(Math.max(0,k-3),k+4).map(q=>q.x.first);line.push(`${X(p.i)},${Y(med(w))}`);
+    const c=svgEl('circle',{class:'nf-dot',cx:X(p.i),cy:Y(p.x.first),r:3});const t=svgEl('title',{});t.textContent=`noc ${camNightLabel(p.x.night)}: pierwsze karmienie ${clk(p.x.first)}, najdłuższa przerwa ${camNum(p.x.fastH,1)} h`;c.append(t);svg.append(c)});
+  svg.append(svgEl('polyline',{class:'nf-med',points:line.join(' ')}));
+  const step=Math.max(1,Math.ceil(f.length/6));f.forEach((x,i)=>{if((f.length-1-i)%step)return;const d=x.night.split('-');const t=svgEl('text',{class:'axis-txt',x:Math.min(W-padR-12,X(i)),y:H-8,'text-anchor':'middle'});t.textContent=`${d[2]}.${d[1]}`;svg.append(t)});
+  const l=all[all.length-1],w7=all.slice(-7),m30=all.slice(-37,-30),g=bcalElem('div','wg-stats');
+  const first=a=>{const v=a.map(x=>x.first).filter(v=>v!=null);return v.length?clk(med(v)):'—'},fast=a=>{const v=a.map(x=>x.fastH);return v.length?camNum(med(v),1)+' h':'—'};
+  g.append(camTile('Ostatnia noc',l.first!=null?clk(l.first):'przespana',`najdłuższa przerwa ${camNum(l.fastH,1)} h`),
+    camTile('Ostatnie 7 nocy',first(w7),`przerwa zwykle ${fast(w7)}`),
+    camTile('Miesiąc temu',m30.length?first(m30):'—',m30.length?`przerwa zwykle ${fast(m30)}`:'brak wpisów'));
+  host.replaceChildren(svg,g,bcalElem('p','chart-note wg-foot','Kropka to pierwsze karmienie po 22:00, linia — wartość środkowa z 7 nocy. Niżej na wykresie = później. Najdłuższa przerwa jest liczona między 17:00 a 11:00.'));
+}
+function drawNightLie(){
+  const sec=$('nightLieSec'),host=$('nightLie');if(!sec||!host)return;const st=camState.stats,L=st&&st.last&&st.last.lie;
+  const ser=((st&&st.series)||[]).filter(s=>s.side!=null).slice(-14);
+  sec.hidden=!(L&&(L.L!=null||L.back!=null))&&!ser.length;if(sec.hidden)return;
+  const out=[];
+  if(L&&L.back!=null){const g=bcalElem('div','wg-stats');g.append(camTile('Na plecach',camHM(L.back),'ostatnia noc'),camTile('Na boku',camHM(L.flank),L.flank?'':'nie było'),camTile('Na brzuchu',camHM(L.belly),L.belly?'':'nie było'));out.push(g);
+    if(L.lieAt&&L.lieAt.length)out.push(bcalElem('p','chart-note','Obrócenia: '+L.lieAt.map(e=>`${camClock(e.start_ts)} ${e.kind==='x'?'brzuch':'bok'} ${e.dur_min} min`).join(', ')+'.'))}
+  if(L&&L.novel)out.push(bcalElem('p','chart-note',`Kamera widziała ${L.novel}× nietypowe ułożenie. Sprawdź zdjęcia na stronie kamer: Noce → Pozycja w łóżeczku → Oznacz zdjęcia.`));
+  if(ser.length){
+    out.push(bcalElem('div','eyebrow cam-sub','Strona głowy — ostatnie noce'));
+    ser.slice().reverse().forEach(s=>{const r=bcalElem('div','lie-row');const d=s.night.split('-');r.append(bcalElem('span','',`${d[2]}.${d[1]}`));const b=bcalElem('div','lie-bar');
+      [['lie-l',s.side],['lie-p',100-s.side]].forEach(([c,v])=>{const e=bcalElem('i',c,v>=15?v+'%':'');e.style.width=v+'%';b.append(e)});r.append(b);out.push(r)});
+    const lg=bcalElem('div','cs-legend');[['lie-l','głowa na lewy policzek'],['lie-p','na prawy']].forEach(([c,t])=>{const q=bcalElem('span','');q.append(bcalElem('i',c),document.createTextNode(t));lg.append(q)});out.push(lg);
+    const avg=ser.reduce((a,s)=>a+s.side,0)/ser.length;
+    out.push(bcalElem('p','chart-note wg-foot',`Średnio ${Math.round(avg)}% na lewym i ${100-Math.round(avg)}% na prawym policzku.`+(Math.max(avg,100-avg)>=75?' Głowa jest wyraźnie częściej na jednej stronie — warto wspomnieć o tym na najbliższej wizycie u pediatry.':'')+(L&&L.acc!=null?` Trafność rozpoznawania w sprawdzianie: ${L.acc}%.`:'')))}
+  host.replaceChildren(...out);
+}
+
+/* ---------- 5.12.0: łóżeczko teraz (8, 16, 17) i karmienia z kamery bez wpisu (6) — strona Start ---------- */
+const CRIB_IC={moon:'<path class="f" d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500Z"/>',eye:'<path d="M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6Z"/><circle class="f" cx="12" cy="12" r="2.700"/>',warn:'<path class="f" d="M12 4 21 19.500H3Z"/><path d="M12 10v4.500M12 17v.4"/>',crib:'<path d="M4 6v13M20 6v13M4 16h16M4 9.500h16M8 9.500V16M12 9.500V16M16 9.500V16"/>'};
+const daysAgoLabel=ts=>{const d=new Date(ts*1000),n=new Date();return d.toDateString()===n.toDateString()?'':`${pad(d.getDate())}.${pad(d.getMonth()+1)} `};
+function cribView(v){
+  const a=v.alarm;
+  if(a)return{c:'var(--danger)',i:'warn',t:a.kind==='t620'?`Serwer domowy nie odpowiada od ${camClock(a.since)}`:`Kamera nie przesyła obrazu od ${camClock(a.since)}`,s:'Ta noc nie będzie w pełni zapisana. '+(a.kind==='t620'?'Sprawdź zasilanie i Wi-Fi serwera t620.':'Sprawdź zasilanie i Wi-Fi kamery.')};
+  const us=v.usual&&v.usual*1000>Date.now()-3600000&&v.state!=='poza'?`Pierwsze nocne karmienie zwykle ok. ${camClock(v.usual)}.`:'',cry=v.cry?`Płacz od ${camClock(v.cry[0])}. `:'';
+  if(v.state==='spi'&&v.soon)return{c:'var(--sun)',i:'eye',t:'Może się niedługo obudzić',s:`${cry}Rusza się więcej od ok. ${camClock(v.soon)}. ${us}`};
+  if(v.state==='spi')return{c:'var(--sleep)',i:'moon',t:`Śpi od ${camClock(v.since)}`,s:`${cry}${v.calmMin>=3?`Spokojnie od ${camHM(v.calmMin)}.`:'Teraz się porusza.'} ${us}`};
+  if(v.state==='czuwa')return{c:'var(--feed)',i:'eye',t:`Nie śpi od ${camClock(v.since)}`,s:cry+us};
+  if(v.state==='zasypia')return{c:'var(--sun)',i:'moon',t:'Zasypia',s:`${cry}W łóżeczku od ${camClock(v.since)}.`};
+  if(v.state==='poza')return{c:'var(--faint)',i:'crib',t:`Poza łóżeczkiem od ${camClock(v.since)}`,s:''};
+  if(v.state==='przed')return{c:'var(--faint)',i:'crib',t:'Łóżeczko jest puste',s:''};
+  return null;
+}
+let cribSig='';
+function renderCrib(d){
+  const el=$('cribNow');if(!el)return;const v=d.live?cribView(d.live):null,sig=JSON.stringify([v,d.camFeeds]);if(sig===cribSig)return;cribSig=sig;
+  el.hidden=!v;
+  if(v){el.style.setProperty('--cc',v.c);el.replaceChildren();const i=bcalElem('span','ci');i.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CRIB_IC[v.i]}</svg>`;
+    const t=bcalElem('div','');t.append(bcalElem('div','ct',v.t));if(v.s.trim())t.append(bcalElem('div','cs',v.s.trim()));el.append(i,t)}
+  const host=$('camFeedAsk');host.replaceChildren();
+  (d.camFeeds||[]).slice(-3).forEach(f=>{
+    const c=bcalElem('section','card camask');c.append(bcalElem('div','ca-t',`Karmienie ${daysAgoLabel(f.from)}${camClock(f.from)}–${camClock(f.to)}?`),bcalElem('div','ca-s',`Kamera widziała, że dziecka nie było w łóżeczku przez ${f.min} min, a w dzienniku nie ma wpisu.`));
+    const b=bcalElem('div','ca-b'),yes=bcalElem('button','yes','Dodaj karmienie'),no=bcalElem('button','','To nie karmienie');yes.type=no.type='button';
+    yes.onclick=()=>{openForm();$('entryTime').value=dateTimeInput(new Date(f.from*1000));setText('formTitle','Karmienie z kamery')};
+    no.onclick=()=>single('camfeed'+f.from,no,async()=>{try{await request('/api/cam-feed-dismiss',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({from:String(f.from)})});c.remove();toast('Zapamiętane')}catch(e){toast(e.message,'err')}});
+    b.append(yes,no);c.append(b);host.append(c);
+  });
 }
 
 /* ---------- sekcja wybranej nocy ---------- */
@@ -1291,8 +1384,8 @@ async function drawCamSleep(){
   head.append(prev,ttl,next);
   const r=CAM_RATING[m.rating]||CAM_RATING['brak-danych'];
   const score=bcalElem('div','cam-score');score.style.setProperty('--rc',r.c);
-  const big=bcalElem('div','cam-big');big.append(document.createTextNode(String(Math.round(m.quietPct))),bcalElem('small','','%'));
-  const cap=bcalElem('div','cam-cap');cap.append(bcalElem('span','','minut nocy bez ruchu'),bcalElem('span','cam-rate',r.t));
+  const big=bcalElem('div','cam-big');big.append(document.createTextNode(m.quietPct==null?'—':String(Math.round(m.quietPct))),bcalElem('small','','%'));
+  const cap=bcalElem('div','cam-cap');cap.append(bcalElem('span','',A?'snu spokojnie, bez ruchu':'minut nocy bez ruchu'),bcalElem('span','cam-rate',r.t));
   score.append(big,cap);
   wrap.append(head,score);
   if(A&&m.brief)wrap.append(nightOnsetLine(Object.assign({},m.brief)));
@@ -1306,7 +1399,7 @@ async function drawCamSleep(){
     grid.append(
       camTile('Najdłuższy blok',camHM(A.longestBlock),b[0]?`od ${camClock(b[0].start)}`:'',''),
       camTile('Bloki spokoju',`${A.blocks60}× ≥1 h`,`${A.blocks30}× ≥30 min`),
-      camTile('Przebudzenia',String(A.wakeCount),A.firstWake?`pierwsze ${camClock(A.firstWake)}`:'bez dłuższych'),
+      camTile('Czuwanie',A.awakeMin!=null?camHM(A.awakeMin):String(A.wakeCount),A.wakeCount?`${A.wakeCount}×, pierwsze ${camClock(A.firstWake)}`:'bez dłuższego'),
       camTile('Pierwszy / ostatni ruch',`${camClock(A.rhythm.firstMove)}–${camClock(A.rhythm.lastMove)}`,'w okresie snu'),
       camTile('Zmiany pozycji',A.v2?String(A.positions.count):'—',A.positions.empty&&A.positions.empty.length?`puste łóżeczko: ${A.positions.empty.length}×`:(A.v2?`${A.positions.blocks} spokojnych bloków`:'brak danych')),
       camTile('Kamera',`${Math.round(m.coveragePct)}%`,A.weather&&A.weather.night_min!=null?`noc min. ${camNum(A.weather.night_min,1)}°C`:'nocy pod obserwacją'));
@@ -1319,8 +1412,8 @@ async function drawCamSleep(){
   if(det&&det.heat&&(det.heat.night80||det.heat.small)){wrap.append(bcalElem('div','eyebrow cam-sub','Mapa ruchu'),camHeat(det,A))}
   // rytm
   if(A&&A.rhythm&&A.rhythm.curve5&&A.rhythm.curve5.length)wrap.append(bcalElem('div','eyebrow cam-sub','Rytm nocy'),camRhythm(A));
-  if(nights.length>1){wrap.append(bcalElem('div','eyebrow cam-sub','Ostatnie noce — najdłuższy spokój'),camNightsChart(nights,m.night))}
-  wrap.append(bcalElem('p','chart-note wg-foot','To nie jest pomiar faz snu: kamera widzi ruch w łóżeczku, mikrofon kamery — dźwięki. Położenie do łóżeczka wykrywa duży ruch dorosłego; zaśnięcie to pierwsze 10 minut prawie bez ruchu. Gdy przez godzinę po położeniu dziecko rusza się prawie cały czas, zasypianie nie jest liczone (sen aktywny). Czas poza łóżeczkiem (karmienie) nie liczy się do snu.'));
+  if(nights.length>1){wrap.append(bcalElem('div','eyebrow cam-sub','Ostatnie noce — sen w łóżeczku'),camNightsChart(nights,m.night))}
+  wrap.append(bcalElem('p','chart-note wg-foot','To nie jest pomiar faz snu: kamera widzi ruch w łóżeczku, mikrofon kamery — dźwięki. Położenie to główny silny ruch wieczorem, a zaśnięcie — pierwsze 10 minut prawie bez ruchu. Wyjęcie z łóżeczka zostawia ślad: silny ruch, kilkanaście minut zupełnego spokoju i znowu silny ruch; karmienie z dziennika pomaga je potwierdzić. Poruszanie się przez sen to nadal sen, a czuwanie to co najmniej 5 minut prawie ciągłego ruchu.'));
   host.replaceChildren(wrap);
 }
 /* Pasek ruchu minuta po minucie dla nocy w starszym formacie (v1, bez analizy v2) — przywrócony w 5.9.0 */
@@ -1347,6 +1440,10 @@ function camStripV2(A,rows){
   if(A.sleepEnd>A.sleepStart)svg.append(svgEl('rect',{class:'cs-sleep',x:xt(A.sleepStart),y:mvT,width:Math.max(1,xt(A.sleepEnd)-xt(A.sleepStart)),height:mvH,rx:6}));
   (A.outOfCrib||[]).forEach(o=>{const r=svgEl('rect',{class:'cs-out',x:xt(o.from),y:mvT,width:Math.max(1.5,xt(o.to)-xt(o.from)),height:mvH});const t=svgEl('title',{});t.textContent=`poza łóżeczkiem ${camClock(o.from)}–${camClock(o.to)}`;r.append(t);svg.append(r)});
   (A.blocks||[]).slice(0,1).forEach(b=>{const r=svgEl('rect',{class:'cs-blk',x:xt(b.start),y:mvT+mvH+2,width:Math.max(2,b.min/n*pw),height:3,rx:1.5});const t=svgEl('title',{});t.textContent=`najdłuższy blok ${camClock(b.start)}, ${camHM(b.min)}`;r.append(t);svg.append(r)});
+  // 5.12.0: stan każdej minuty (spokojny / niespokojny sen, czuwanie, poza łóżeczkiem) jako pasek nad ruchem
+  const stN={s:'spokojny sen',n:'niespokojny sen',w:'czuwanie',z:'zasypianie',o:'poza łóżeczkiem'};
+  if(A.state)for(let i=0;i<A.state.length;){let j=i;while(j<A.state.length&&A.state[j]===A.state[i])j++;
+    if(stN[A.state[i]]){const r=svgEl('rect',{class:'st-'+A.state[i],x:x(i),y:mvT-7,width:Math.max(.8,x(j)-x(i)),height:6});const t=svgEl('title',{});t.textContent=`${stN[A.state[i]]} ${camClock(A.windowStart+i*60)}–${camClock(A.windowStart+j*60)}`;r.append(t);svg.append(r)}i=j}
   const mx=Math.max(1,...c);
   c.forEach((v,i)=>{if(v<=0)return;const h=Math.max(3,Math.sqrt(v/mx)*mvH);const r=svgEl('rect',{class:'cs-mv',x:x(i),y:mvT+mvH-h,width:Math.max(1.2,pw/n),height:h});const t=svgEl('title',{});t.textContent=`${camClock(A.windowStart+i*60)} — ruch (${v} kl.)`;r.append(t);svg.append(r)});
   // dźwięk
@@ -1356,7 +1453,7 @@ function camStripV2(A,rows){
     (au.events||[]).filter(e=>e.kind==='placz').forEach(e=>{const g=svgEl('g',{class:'cs-cry'+(e.parent?' par':'')});const xx=xt(e.start);g.append(svgEl('path',{d:`M${xx-4},${sT-7} l4,5 l4,-5 z`}));const t=svgEl('title',{});t.textContent=`płacz ${camClock(e.start)}, ${Math.round(e.dur/6)/10} min${e.parent?' (rodzic przy łóżeczku)':''}`;g.append(t);svg.append(g)})}
   // położenia i karmienia
   (A.placements||[]).forEach(p=>{if(p.kind==='przerwane')return;const xx=xt(p.placedAt);const g=svgEl('g',{class:'cs-place'});g.append(svgEl('line',{x1:xx,x2:xx,y1:16,y2:mvT+mvH}),svgEl('path',{d:`M${xx-5},10 h10 l-5,7 z`}));
-    if(p.settledAt){const xs=xt(p.settledAt);g.append(svgEl('line',{class:'cs-settle',x1:xx,x2:xs,y1:mvT-4,y2:mvT-4}))}
+    if(p.settledAt){const xs=xt(p.settledAt);g.append(svgEl('line',{class:'cs-settle',x1:xx,x2:xs,y1:mvT-10,y2:mvT-10}))}
     const t=svgEl('title',{});t.textContent=`położony ${camClock(p.placedAt)}`+(p.status==='ok'?`, zasnął ${camClock(p.settledAt)} (${p.minutes} min)`:` — ${SETTLE_TXT[p.status]||p.status}`)+(p.kind==='po-karmieniu'?' · po karmieniu':'');g.append(t);svg.append(g)});
   (A.positions&&A.positions.changes||[]).forEach(pc=>{const xx=xt(pc.at);const d=svgEl('circle',{class:'cs-pos',cx:xx,cy:mvT+mvH+9,r:2.6});const t=svgEl('title',{});t.textContent=`zmiana pozycji ok. ${camClock(pc.at)}`;d.append(t);svg.append(d)});
   rows.forEach(rw=>{if(rw.type!=='KARMIENIE'&&!rw.type.startsWith('MLEKO'))return;const p=rw.time.split(':');const d=rw.date.split('-');const t=new Date(+d[0],+d[1]-1,+d[2],+p[0],+p[1]).getTime()/1000;if(t<A.windowStart||t>A.windowEnd)return;const xx=xt(t);
@@ -1366,15 +1463,18 @@ function camStripV2(A,rows){
   for(let t=h0.getTime();t<=A.windowEnd*1000;t+=3600000){const xx=x((t-s0)/60000);svg.append(svgEl('line',{class:'cs-tick',x1:xx,x2:xx,y1:sT+sH,y2:sT+sH+4}));const d=new Date(t);if(d.getHours()%2===0){const lb=svgEl('text',{class:'axis-txt',x:xx,y:H-10,'text-anchor':'middle'});lb.textContent=pad(d.getHours());svg.append(lb)}}
   const box=bcalElem('div','cam-stripbox');box.append(svg);
   const leg=bcalElem('div','cs-legend');
-  [['lg-place','położenie'],['lg-feed','karmienie'],['lg-mv','ruch'],['lg-sleep','okres snu'],['lg-out','poza łóżeczkiem'],['lg-pos','zmiana pozycji']].concat(au.present?[['lg-cry','płacz'],['lg-voice','głos']]:[]).forEach(([c,t])=>{const s=bcalElem('span','');s.append(bcalElem('i',c),document.createTextNode(t));leg.append(s)});
+  [['lg-ss','spokojny sen'],['lg-sn','niespokojny sen'],['lg-sw','czuwanie'],['lg-out','poza łóżeczkiem'],['lg-place','położenie'],['lg-feed','karmienie'],['lg-mv','ruch'],['lg-pos','zmiana pozycji']].concat(au.present?[['lg-cry','płacz'],['lg-voice','głos']]:[]).forEach(([c,t])=>{const s=bcalElem('span','');s.append(bcalElem('i',c),document.createTextNode(t));leg.append(s)});
   box.append(leg);return box;
 }
 function camSound(A){
   const au=A.audio,box=bcalElem('div','cam-sound');
-  const cry=(au.events||[]).filter(e=>e.kind==='placz'&&!e.parent),voice=(au.events||[]).filter(e=>e.kind==='glos');
+  const cry=(au.events||[]).filter(e=>e.kind==='placz'&&!e.parent&&e.in!==false),voice=(au.events||[]).filter(e=>e.kind==='glos'&&e.in!==false);
   const t=bcalElem('div','cs-sline');
-  t.append(bcalElem('b','',cry.length?`Płacz: ${cry.length}× (${camNum(au.cryMin,1)} min)`:'Bez płaczu'),document.createTextNode(cry.length?' · '+cry.map(e=>camClock(e.start)).join(', '):''));
+  const ep=[];cry.forEach(e=>{const l=ep[ep.length-1];if(l&&e.start-l.end<=180)l.end=e.start+e.dur;else ep.push({start:e.start,end:e.start+e.dur})});
+  t.append(bcalElem('b','',ep.length?`Płacz: ${ep.length}× (${camNum(au.cryMin,1)} min)`:'Bez płaczu'),document.createTextNode(ep.length?' · '+ep.map(e=>camClock(e.start)).join(', '):''));
   box.append(t);
+  const q=A.soothe;if(q&&q.list.length){const how={samo:'uspokoił się sam',rodzic:'przyszedł rodzic',karmienie:'karmienie'};
+    box.append(bcalElem('div','cs-sline',(q.known?'Uspokajanie: ':'Czuwanie i płacz: ')+q.list.map(e=>`${camClock(e.start)} ${e.kind==='placz'?'płacz':'czuwanie'} ${e.min} min`+(e.how?` → ${how[e.how]}${e.how!=='samo'&&e.react!=null?(e.react<1?' od razu':` po ${e.react} min`):''}`:'')).join(' · ')))}
   if(voice.length)box.append(bcalElem('div','cs-sline muted',`Cichy głos (kwilenie): ${voice.length}×`));
   if(au.samples)box.append(bcalElem('div','cs-sline muted',`Próbki do odsłuchu (${au.samples}) są na stronie kamer w domu: Noce → ta noc → Dźwięk.`));
   return box;
@@ -1457,12 +1557,12 @@ function drawNightCarpet(){
   const host=$('nightCarpet');if(!host)return;const st=camState.stats;
   const ser=st&&st.series?st.series.filter(s=>s.carpet&&s.carpet.some(v=>v>=0)).slice(-21):[];
   if(ser.length<2){host.replaceChildren(bcalElem('p','empty','Kobierzec pojawi się po kilku nocach z kamery.'));return}
-  const cols=23,W=440,rowH=Math.min(16,Math.max(9,Math.floor(300/ser.length))),padL=46,top=6,H=top+ser.length*rowH+24,cw=(W-padL-6)/cols;
+  const cols=Math.max(23,...ser.map(s=>s.carpet.length)),W=440,rowH=Math.min(16,Math.max(9,Math.floor(300/ser.length))),padL=46,top=6,H=top+ser.length*rowH+24,cw=(W-padL-6)/cols;
   const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg carpet',role:'img','aria-label':'Aktywność w kolejnych nocach co 30 minut'});
   ser.forEach((s,r)=>{const yy=top+r*rowH;const d=s.night.split('-');const lb=svgEl('text',{class:'axis-txt',x:padL-6,y:yy+rowH*.72,'text-anchor':'end'});lb.textContent=`${d[2]}.${d[1]}`;svg.append(lb);
     s.carpet.forEach((v,k)=>{const rc=svgEl('rect',{x:padL+k*cw+.5,y:yy+.5,width:cw-1,height:rowH-1,rx:2,class:v<0?'cp-na':'cp'});if(v>=0)rc.style.fillOpacity=String(.08+Math.min(1,v/18)*.92);const t=svgEl('title',{});const m0=1110+k*30;t.textContent=`${d[2]}.${d[1]} ${pad(Math.floor(m0/60)%24)}:${pad(m0%60)} — `+(v<0?'brak danych':`${v} min z ruchem`);rc.append(t);svg.append(rc)})});
-  for(let k=0;k<=cols;k+=3){const m0=1110+k*30;const t=svgEl('text',{class:'axis-txt',x:padL+k*cw,y:H-8,'text-anchor':'middle'});t.textContent=`${pad(Math.floor(m0/60)%24)}:${pad(m0%60)}`;svg.append(t)}
-  host.replaceChildren(svg,bcalElem('p','chart-note','Każdy wiersz to noc (od 18:30 do 6:00), każda kratka — pół godziny. Ciemniej = więcej minut z ruchem. Szare: brak danych albo dziecko poza łóżeczkiem. Pionowe pasy pokazują stałe pory pobudek, przesuwające się — zmianę rytmu.'));
+  for(let k=0;k<=cols;k+=3){const m0=1110+k*30;const t=svgEl('text',{class:'axis-txt',x:k===cols?W-1:padL+k*cw,y:H-8,'text-anchor':k===cols?'end':'middle'});t.textContent=`${pad(Math.floor(m0/60)%24)}:${pad(m0%60)}`;svg.append(t)}
+  host.replaceChildren(svg,bcalElem('p','chart-note','Każdy wiersz to noc (od 18:30 do 8:00, do 17.11 do 6:00), każda kratka — pół godziny. Ciemniej = więcej minut z ruchem. Szare: brak danych albo dziecko poza łóżeczkiem. Pionowe pasy pokazują stałe pory pobudek, przesuwające się — zmianę rytmu.'));
 }
 function drawInfluence(){
   const host=$('nightInfluence');if(!host)return;const st=camState.stats;
@@ -1475,7 +1575,7 @@ function drawInfluence(){
     if(f.status==='wstepne')card.append(bcalElem('span','inf-tag','wstępne'));
     f.outcomes.forEach(o=>{
       const row=bcalElem('div','inf-row');let txt,cls='';
-      if(f.type==='bin'){if(o.diff==null)return;const unit=o.unit==='h'?' h':o.unit==='min'?' min':'';const val=(o.diff>0?'+':'')+camNum(o.diff,o.unit==='h'?1:0)+unit;
+      if(f.type==='bin'){if(o.diff==null)return;const unit=o.unit==='h'?' h':o.unit==='min'?' min':'';const q=o.unit==="h"?1:0,dv=Number(o.diff.toFixed(q))||0,val=(dv>0?"+":"")+camNum(dv,q)+unit;
         txt=`${o.label}: ${val} z kąpielą`;const good=o.diff*o.better>0;cls=o.p<.1?(good?'good':'bad'):'flat';row.title=`${o.n1} nocy z kąpielą, ${o.n0} bez · p = ${camNum(o.p,2)}`}
       else{if(o.rho==null)return;const a=Math.abs(o.rho);const sila=a<.2?'brak zależności':a<.4?'słaba zależność':a<.6?'umiarkowana zależność':'silna zależność';
         txt=`${o.label}: ${sila}`+(a>=.2?(o.rho>0?' (więcej → więcej)':' (więcej → mniej)'):'');const good=o.rho*o.better>0;cls=o.p<.1&&a>=.2?(good?'good':'bad'):'flat';row.title=`ρ = ${camNum(o.rho,2)}, p = ${camNum(o.p,2)}, ${o.n} nocy`}
@@ -1484,25 +1584,27 @@ function drawInfluence(){
   host.replaceChildren(wrap,bcalElem('p','chart-note','Porównanie nocy po odjęciu ogólnego trendu (dziecko z wiekiem śpi inaczej). Zielony/czerwony: różnica wyraźna (p < 0,1), szary: w granicach przypadku. To zależność, nie przyczyna. Pokazujemy od 10 nocy w mniejszej grupie, do 20 — jako wstępne.'));
 }
 function camNightsChart(nights,sel){
-  const W=440,H=200,padL=30,padR=8,padT=22,padB=30,pw=W-padL-padR,ph=H-padT-padB;
-  const maxH=Math.max(4,Math.ceil(Math.max(...nights.map(n=>n.longestQuietMin))/60));
+  /* 5.12.0: godziny snu w łóżeczku (ciemniej: spokojny) zamiast „najdłuższego spokoju”, w który wpadało też puste łóżeczko */
+  const W=440,H=200,padL=30,padR=8,padT=22,padB=30,pw=W-padL-padR,ph=H-padT-padB,sl=n=>(n.brief&&n.rating!=='brak-danych'?n.brief.sleepMin:0)/60,qt=n=>(n.brief?n.brief.quietMin:0)/60;
+  const maxH=Math.max(8,Math.ceil(Math.max(...nights.map(sl))));
   const n=nights.length,slot=pw/n,bw=Math.min(24,slot*.62),y=h=>padT+ph-h/maxH*ph;
-  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg wg-svg cam-nights',role:'img','aria-label':'Najdłuższy spokojny odcinek w kolejnych nocach'});
-  for(let g=0;g<=maxH;g+=maxH>8?2:1){const yy=y(g);svg.append(svgEl('line',{class:g===0?'wg-zero':'grid',x1:padL,y1:yy,x2:W-padR,y2:yy}));const t=svgEl('text',{class:'axis-txt',x:padL-5,y:yy+3,'text-anchor':'end'});t.textContent=g+'h';svg.append(t)}
-  const ok=nights.filter(x=>x.rating!=='brak-danych');
+  const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`,class:'weight-svg wg-svg cam-nights',role:'img','aria-label':'Sen w łóżeczku w kolejnych nocach'});
+  for(let g=0;g<=maxH;g+=maxH>8?4:2){const yy=y(g);svg.append(svgEl('line',{class:g===0?'wg-zero':'grid',x1:padL,y1:yy,x2:W-padR,y2:yy}));const t=svgEl('text',{class:'axis-txt',x:padL-5,y:yy+3,'text-anchor':'end'});t.textContent=g+'h';svg.append(t)}
+  const ok=nights.filter(x=>sl(x)>0);
   nights.forEach((x,i)=>{
-    const cx=padL+slot*(i+.5),hh=x.longestQuietMin/60,top=y(hh),r=CAM_RATING[x.rating]||CAM_RATING['brak-danych'];
+    const cx=padL+slot*(i+.5),hh=sl(x),top=y(hh),r=CAM_RATING[x.rating]||CAM_RATING['brak-danych'];
     const g=svgEl('g',{class:'cn-bar'+(x.night===sel?' sel':''),tabindex:'0',role:'button','aria-label':`Noc ${camNightLabel(x.night)}`});
     g.append(svgEl('rect',{x:cx-slot/2,y:padT,width:slot,height:ph,fill:'transparent'}));
-    const b=svgEl('rect',{class:'cn-fill'+(x.rating==='brak-danych'?' cn-nodata':''),x:cx-bw/2,y:top,width:bw,height:Math.max(2,y(0)-top),rx:Math.min(7,bw/2.4)});b.style.fill=r.c;g.append(b);
-    const lt=svgEl('text',{class:'wg-val',x:cx,y:top-5,'text-anchor':'middle'});lt.textContent=Math.round(x.quietPct)+'%';g.append(lt);
-    const ti=svgEl('title',{});ti.textContent=`noc ${camNightLabel(x.night)}: najdłuższy spokój ${camHM(x.longestQuietMin)}, bez ruchu ${x.quietPct}% minut, ${x.episodes} epizodów ruchu — ${r.t}`;g.append(ti);
-    const d=x.night.split('-');const xl=svgEl('text',{class:'axis-txt',x:cx,y:H-14,'text-anchor':'middle'});xl.textContent=`${d[2]}.${d[1]}`;g.append(xl);
+    const b=svgEl('rect',{class:'cn-fill'+(hh?'':' cn-nodata'),x:cx-bw/2,y:top,width:bw,height:Math.max(2,y(0)-top),rx:Math.min(7,bw/2.4)});b.style.fill=r.c;b.style.fillOpacity=hh?'.45':'';g.append(b);
+    if(hh){const q=svgEl('rect',{class:'cn-fill',x:cx-bw/2,y:y(qt(x)),width:bw,height:Math.max(1,y(0)-y(qt(x))),rx:Math.min(4,bw/4)});q.style.fill=r.c;g.append(q)}
+    const lt=svgEl('text',{class:'wg-val',x:cx,y:top-5,'text-anchor':'middle'});lt.textContent=hh?camNum(hh,1):'–';g.append(lt);
+    const ti=svgEl('title',{});ti.textContent=hh?`noc ${camNightLabel(x.night)}: sen ${camHM(x.brief.sleepMin)}, spokojny ${camHM(x.brief.quietMin)}, czuwanie ${camHM(x.brief.awakeMin)} — ${r.t}`:`noc ${camNightLabel(x.night)}: ${r.t}`;g.append(ti);
+    const d=x.night.split('-');const xl=svgEl('text',{class:'axis-txt',x:cx,y:H-14,'text-anchor':'middle'});xl.textContent=n>10&&i%2?'':`${d[2]}.${d[1]}`;g.append(xl);
     g.addEventListener('click',()=>camSelect(x.night));g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();camSelect(x.night)}});
     svg.append(g);
   });
-  if(ok.length>1){const avg=ok.reduce((a,x)=>a+x.longestQuietMin,0)/ok.length/60;svg.append(svgEl('line',{class:'cn-avg',x1:padL,x2:W-padR,y1:y(avg),y2:y(avg)}));const t=svgEl('text',{class:'axis-txt cn-avg-t',x:padL+4,y:padT-8,'text-anchor':'start'});t.textContent='- - średnio '+avg.toFixed(1).replace('.',',')+' h spokoju ciągiem';svg.append(t)}
-  const cap=svgEl('text',{class:'axis-txt',x:padL,y:H-2});cap.textContent='noc rozpoczęta w dniu · liczba nad słupkiem: % minut bez ruchu';svg.append(cap);
+  if(ok.length>1){const avg=ok.reduce((a,x)=>a+sl(x),0)/ok.length;svg.append(svgEl('line',{class:'cn-avg',x1:padL,x2:W-padR,y1:y(avg),y2:y(avg)}));const t=svgEl('text',{class:'axis-txt cn-avg-t',x:padL+4,y:padT-10,'text-anchor':'start'});t.textContent='- - średnio '+camNum(avg,1)+' h';svg.append(t)}
+  const cap=svgEl('text',{class:'axis-txt',x:padL,y:H-2});cap.textContent='noc rozpoczęta w dniu · ciemniej: spokojny sen · kolor: ocena';svg.append(cap);
   return svg;
 }
 

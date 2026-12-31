@@ -101,9 +101,9 @@ Telegram ◄─── start, okno drzemki, kopia CSV raz dziennie               
 - **Panel:** dotknięcie tablicy. 6 kart przełączanych paskiem lub gestem; na kartach **Waga** (waga / przyrost) i **Sen** (sen z dziennika / noc z kamery) dotknięcie wykresu zmienia widok.
 - **Karta Sen (od 5.2.0):** pod tytułem linia ostatniej nocy z kamery w łóżeczku, np. „Noc 1.11: zasnął po 9 min · spokój 87% · blok 1 h 03”, z kropką w kolorze oceny nocy. Dane z `/api/status` (obiekt `camNight`, odświeżane co 10 min); bez danych z kamery linii nie ma.
 - **Karta Sen, widok „Noc z kamery” (od 5.3.0):** gdy hosting ma noce z kamery, dotknięcie karty przełącza widoki (jak na Wadze; dwie kropki w prawym górnym rogu, wybór zostaje po odświeżeniu danych). Drugi widok pokazuje ostatnią zakończoną noc:
-  - wynik zasypiania („Zasnął po 18 min”, „Sen aktywny” albo „brak danych”), godziny położenia, zaśnięcia i końca snu oraz ocenę nocy (kropka: zielona spokojna, żółta umiarkowana, pomarańczowa niespokojna, szara mało danych);
-  - pasek nocy 18:30–06:00 po pół godziny: fioletowy = spokój, żółty = ruch (im mocniejszy, tym więcej ruchu), pusta ramka = dziecko poza łóżeczkiem (np. karmienie), szary = brak danych; czerwona kropka nad paskiem = płacz; zielona kreska pod paskiem = okres snu;
-  - kafelki: spokój (% czasu w łóżeczku), najdłuższy blok bez ruchu, przebudzenia (z liczbą płaczów);
+  - wynik zasypiania („Zasnął po 18 min”, „Sen aktywny” albo „brak danych”), godziny położenia, zaśnięcia i końca snu oraz ocenę nocy względem 14 poprzednich (kropka: zielona spokojniejsza, fioletowa typowa, pomarańczowa mniej spokojna, szara mało danych);
+  - pasek nocy 18:30–08:00 po pół godziny: fioletowy = spokojnie (jaśniejszy: więcej poruszania się przez sen), żółty = dużo ruchu (od 12 minut z ruchem), pusta ramka = dziecko poza łóżeczkiem (np. karmienie), szary = brak danych; czerwona kropka nad paskiem = płacz; zielona kreska pod paskiem = okres snu;
+  - kafelki: sen w łóżeczku (i jaka część spokojna), najdłuższy blok bez ruchu, czuwanie (ile razy, płacz);
   - ostatnie 7 nocy: słupki spokojnego snu w godzinach (kolor = ocena nocy) i linia porównania z 7 wcześniejszymi nocami (mediana zasypiania, średni spokojny sen; pojawia się, gdy obie grupy mają co najmniej 4 noce).
   Dane liczy hosting (obiekt `camDev` w `/api/device`); od 5.5.0 urządzenie pobiera go od razu, gdy na hostingu pojawi się nowa noc albo zmieni się ustawienie (pole `nrev` w `/api/revision`), a poza tym co 10 min. „Co wpływa na sen” jest tylko na stronie WWW. Bez nocy z kamery karta wygląda jak dawniej (jeden widok).
 - **Karta Waga, wykres przyrostu (od 5.3.0):** liczony jak na hostingu — słupek dla **każdego** tygodnia życia od 1 do tygodnia ostatniego ważenia (bez dziur i bez pustych tygodni na przyszłość). Wartość to trend z ważeń z okna ±7 dni; gdy ważeń jest mało, okno rośnie (±10, ±14, ±21 dni), a w ostateczności wartość wynika z dwóch najbliższych ważeń odległych o **co najmniej 2 dni** (od 5.4.2; wcześniej 3 dni) — taki słupek jest jaśniejszy, z obwódką („szacunek”). Kilka ważeń jednego dnia jest uśrednianych. Tło słupka = zakres normy dla wieku (25–30, 15–20, 10–15 g/dzień), kolor: zielony w normie, pomarańczowy poniżej, niebieski powyżej, czerwony spadek. Kafelek „Ostatnie 2 tygodnie” liczony tak samo jak na stronie.
@@ -161,7 +161,9 @@ Jeśli nadal zdarzają się podwójne przełączenia, zwiększ `TOUCH_RELEASE_HO
 
 ## Diagnostyka i rozwiązywanie problemów
 
-### Po wgraniu nowego firmware (v5.7.0): co sprawdzić
+### Po wgraniu nowego firmware (v5.8.0): co sprawdzić
+
+> **5.8.0 (31.12.2026)** — **łóżeczko na żywo**: w linii pod datą na tablicy widać stan z kamery („Śpi od 19:35 · 2h 04m”, „Zasypia, w łóżeczku od…”, „Nie śpi w łóżeczku od…”, „Może się obudzić, ruch od…”, „Płacze od…”), a karta Sen ma go w podtytule. **Alarm braku obrazu:** „Brak obrazu z kamery od…” albo „Serwer domowy milczy od…” na czerwono i jedna wiadomość w Telegramie (druga po powrocie). Noc z kamery: ocena względem 14 poprzednich nocy, sen i czuwanie w kafelkach, pasek do 8:00, na żółto tylko półgodziny z dużym ruchem. Wymaga strony 5.12.0 i nowych skryptów t620; bez nich działa jak 5.7.0. Pełna kompilacja: 2,29 MB (13% flasha), RAM globalny 21%.
 
 > **5.7.0 (24.12.2026)** — sen liczony jak na stronie 5.11.0: **noce z kamery przed przyciskami, przyciski przed szacunkiem** z karmień; szacunek oznaczony („Śpi od **ok.** 13:00”, „**~**12h 40m snu dziś”). Poprawki: powiadomienia Telegram nie milkną po 25 dniach pracy; pogoda starsza niż 2 h znika z ekranu („Serwis pogody nie odpowiada”); przelotny śnieg to „Śnieg”; ubiór: 1–5° bardzo zimno, od 0 do −4° lekki mróz, od −5 do −10° mróz, poniżej −10° odłóż spacer; butelka z mlekiem mieszanym pokazuje sumę; mediana wagi wprost z siatek WHO; opisy rozwoju z polskimi znakami. Szybciej: po zmianie czytane są tylko nowe wiersze, a ekran nie liczy wszystkiego dwa razy. Pełna kompilacja: 2,29 MB (13% flasha), RAM globalny 21%, bez błędów.
 
@@ -173,7 +175,7 @@ Otwórz monitor portu (115200). W logu startowym ma być, kolejno:
 
 | Linia w logu | Znaczenie |
 |---|---|
-| `Lesny Dziennik v5.7.0 — tylko wyswietlacz.` | wgrała się właściwa wersja |
+| `Lesny Dziennik v5.8.0 — tylko wyswietlacz.` | wgrała się właściwa wersja |
 | `LCD: poprawka licznika EOF aktywna (pole +296 B, blokada tak).` | **poprawka przesuwania obrazu działa** (sterownik ekranu znaleziony i zabezpieczony) |
 | `LCD: 2 FB w PSRAM, bounce 80 linii, wolny RAM wewn. … KB` | ekran wystartował |
 | `Wi-Fi (...): ... IP ..., ... dBm` | Wi-Fi połączone; sygnał słabszy niż ok. −75 dBm powoduje błędy sieci |
@@ -236,8 +238,15 @@ Zrzuty ekranów robi symulator LVGL (`tools/sim`, scenariusz `tools/sim5/scen_v5
 - **Wysyłka raportów e-mailem (strona 5.7.0):** raport PDF sam wychodzi na ustalone adresy (np. w poniedziałki o 7:00 za poprzedni tydzień; także dzienny lub miesięczny). Adresy i harmonogram w pliku `panel-data/raporty-mail.cfg`, opcjonalnie cron w cPanel (`web-php/README.md` rozdział 16).
 - **Aktualizacja strony z GitHuba (strona 5.10.0):** przycisk w Statystykach → Diagnostyka pobiera tylko zmienione pliki strony i silnika, sprawdza je, robi kopię i pozwala cofnąć (`web-php/README.md` rozdział 19). Firmware nadal wgrywa się z Arduino IDE.
 - **Poprawki z przeglądu (strona 5.11.0, 24.12.2026):** sen z kamery przed szacunkami z karmień (z oznaczeniem źródła), pewny zapis bez podwójnych wpisów, butelki do 300 ml, prawdziwe pasmo WHO, codzienna kopia danych na serwerze, niedzielny mail w kilka sekund — `web-php/README.md` rozdział 20.
+- **Noc na nowo i łóżeczko na żywo (strona 5.12.0, 31.12.2026):** trzy stany nocy, ocena względem własnych nocy, karmienia zauważone przez kamerę, pora nocnych karmień, uspokajanie, ułożenie, zapowiedź pobudki, alarm braku obrazu — `web-php/README.md` rozdział 21.
 - **Spostrzeżenia (strona 5.8.0):** „Co się zmieniło” (7 dni wobec 7 wcześniejszych, także w niedzielnym mailu), stałość pory zasypiania i pobudki, dokładny centyl wagi WHO, mleko z butelki w ml/kg na dobę (`web-php/README.md` rozdział 17).
 - Zmiany samej strony (wykresy, analiza) wymagają tylko aktualizacji plików na hostingu, bez wgrywania firmware. Firmware trzeba wgrać dopiero przy zmianach z folderu `v5/`.
+
+### Aktualizacja firmware do 5.8.0 (z 5.7.0)
+Najpierw strona 5.12.0 i skrypty na t620 (`web-php/README.md`, rozdział 21.5).
+1. Pobierz gałąź `v5` (GitHub → Code → Download ZIP) i z folderu `v5` podmień u siebie: `app.cpp`, `app_config.h`, `host_sync.cpp`, `host_sync.h`, `stats.cpp`, `stats.h`, `telegram.cpp`, `telegram.h`, `ui_model.h`, `ui_modern.h`. **Nie ruszaj `secrets.h`.** Biblioteki bez zmian. Z wersji starszej niż 5.7.0 podmień cały folder oprócz `secrets.h`.
+2. Skompiluj i wgraj jak zwykle (nie trzeba czyścić flasha).
+3. W logu: `v5.8.0`. Po 18:30, gdy t620 już wysyła, pod datą na tablicy pojawia się stan łóżeczka (opóźnienie do ok. 2 min).
 
 ### Aktualizacja firmware do 5.7.0 (z 5.6.0)
 Najpierw zaktualizuj stronę do 5.11.0 (Diagnostyka → „Aktualizuj teraz”). Bez niej 5.7.0 też działa, tylko sen nie korzysta z kamery.
@@ -285,6 +294,7 @@ Najpierw zaktualizuj stronę na hostingu (`web-php/README.md`, rozdział 4 i 14)
 | 5.1.0 | poprawka licznika EOF sterownika ekranu (przesuwanie obrazu), detektor przesunięcia, polecenia `l`, `h` |
 | 5.2.0 | linia ostatniej nocy z kamery na karcie Sen (`camNight`) |
 | 5.3.0 | karta Sen: drugi widok „Noc z kamery” (`camDev`); wykres przyrostu wagi jak na hostingu (każdy tydzień, szacunki, norma) |
+| 5.8.0 | łóżeczko na żywo (stan, płacz, możliwa pobudka) na tablicy i karcie Sen, alarm braku obrazu z Telegramem, ocena nocy względem własnych nocy, pasek do 8:00 |
 | 5.5.1 | poprawka kompilacji `host_sync.cpp` |
 | 5.7.0 | sen: kamera > przycisk > szacunek (z oznaczeniem); Telegram po 25 dniach, wygasająca pogoda, śnieg przelotny, progi ubioru, suma mleka mieszanego, mediana WHO, polskie znaki w opisach; czytanie tylko nowych wierszy |
 | 5.6.0 | pobieranie przyrostowe CSV (tylko nowe wiersze; pełne po przepisaniu pliku, po restarcie i co 6 h); liczniki w logu |

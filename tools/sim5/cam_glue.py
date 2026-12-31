@@ -9,6 +9,6 @@ def cut(start, end):
     return s[a:b]
 out = ["// wygenerowane przez cam_glue.py — nie edytowac", "#include <string.h>", "#include <stdio.h>", "#include <stdlib.h>",
        "#define portENTER_CRITICAL(x) (void)0", "#define portEXIT_CRITICAL(x) (void)0", "static int camMux;"]
-out.append(cut("static bool jsonNum(", "// \"camNight\""))
+out.append(cut("static bool jsonNum(", "// \"camNight\":"))
 out.append(cut("// \"camDev\":{...}", "bool hostCamNight("))
 print("\n".join(out))

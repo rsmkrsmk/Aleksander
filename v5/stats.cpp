@@ -274,13 +274,23 @@ static void cameraSessions(const SessList &in, const CamSleep *cam, SessList &ou
       }
     }
     for (int j = 0; j < c.n; ++j) {
-      Sess y = {c.from[j], c.to[j], 2, false, 0};
+      Sess y = {c.from[j], c.to[j], 2, c.open && j == c.n - 1, 0};
       if (hasTail && j == c.n - 1 && y.b == c.end) { y.b = tail.b; y.open = tail.open; y.est = tail.est; hasTail = false; }
       out.add(y);
     }
     if (hasTail) out.add(tail);
   }
   while (i < in.n) out.add(in.v[i++]);
+}
+
+void camAddLive(CamSleep &cam, const CamSleepNight &live, time_t now) {
+  if (cam.n >= CAM_SLEEP_NIGHTS || (cam.n && live.placed <= cam.night[cam.n - 1].placed)) return;   // noc juz zamknieta
+  const int32_t t = static_cast<int32_t>(now / 60 * 60);
+  if (t < live.end || t - live.placed > 16 * 3600) return;
+  CamSleepNight &n = cam.night[cam.n++];
+  n = live;
+  n.end = t;
+  if (n.open) n.to[n.n - 1] = t;
 }
 
 static void sleepScan(const Store *s, const CamSleep *cam, time_t now, int todayDay, DayAgg *agg, SleepState &st) {
@@ -422,6 +432,23 @@ static void computeLive(const StatsInput &in, UiModel &m, int todayDay, const st
       snprintf(m.napLine, sizeof m.napLine, "Przekroczone okno czuwania");
       m.napState = 3;
     }
+  }
+  // 5.8.0: lozeczko teraz (kamera przez strone). Najwazniejsze wygrywa: brak obrazu, placz, mozliwa pobudka, czuwanie.
+  m.live = in.live ? *in.live : UiLive();
+  if (in.live && in.timeOk) {
+    const UiLive &v = *in.live;
+    char hm[8];
+    auto say = [&](const char *txt, int32_t t, uint8_t state) {
+      fmtClock(hm, sizeof hm, t);
+      snprintf(m.napLine, sizeof m.napLine, "%s %s", txt, hm);
+      m.napState = state;
+    };
+    if (v.alarm) say(v.alarm == 2 ? "Serwer domowy milczy od" : "Brak obrazu z kamery od", v.alarmAt, 3);
+    else if (v.cry && v.st >= 1 && v.st <= 3) say("Płacze od", v.cry, 3);
+    else if (v.st == 1 && v.soon) say("Może się obudzić, ruch od", v.soon, 2);
+    else if (v.st == 2) say("Nie śpi w łóżeczku od", v.since, 2);
+    else if (v.st == 3) say("Zasypia, w łóżeczku od", v.since, 1);
+    else if (v.st == 4 && !m.sleeping && m.napState < 2) say("Poza łóżeczkiem od", v.since, 1);
   }
 
   // Dzis: liczba karmien, ml, przerwy (z posortowanych czasow — naprawa v4).
@@ -765,7 +792,8 @@ void statsCompute(const StatsInput &in, UiModel &m, bool charts, SleepState *sle
   static long cMin = -1;
   static int cDay = -1;
   static int32_t cCam = 0;   // ostatnia noc z kamery (nowa noc -> przeliczenie)
-  const int32_t camKey = in.cam && in.cam->n ? in.cam->night[in.cam->n - 1].end + in.cam->n : 0;
+  int32_t camKey = 0;
+  if (in.cam && in.cam->n) { const CamSleepNight &l = in.cam->night[in.cam->n - 1]; camKey = l.end + in.cam->n + l.n * 100 + (l.open ? 7 : 0); }
   const long minute = static_cast<long>(in.now / 60);
   const uint32_t crc = in.store ? in.store->crc : 0, n = in.store ? in.store->n : 0;
   if (in.store != cStore || crc != cCrc || n != cN || minute != cMin || todayDay != cDay || camKey != cCam) {
@@ -810,6 +838,7 @@ uint32_t statsChartsHash(const UiModel &m) {
   H(todayFeed); H(todayMl); H(todayDiapers); H(todayBath); H(sleepTodayDay); H(sleepTodayNight);
   H(lastFeedEntry); H(lastBottleEntry);
   H(camLine); H(camRating); H(cam);
+  { const int32_t v[5] = {m.live.st, m.live.alarm, m.live.since, m.live.soon, m.live.alarmAt}; h = fnv(h, v, sizeof v); }
   H(weekN); H(weekEst); H(weekBandLo); H(weekBandHi); H(w14Est);
   return h;
 }

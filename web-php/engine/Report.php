@@ -140,7 +140,7 @@ final class Report
         }
         // sen: kamera > przycisk > szacunek (jedna funkcja dla całej strony)
         $issues = null;
-        $sessions = Domain::sleepSessions($entries, $nowTs, class_exists('SleepStats', false) ? SleepStats::cameraSleep($entries) : [], $issues);
+        $sessions = Domain::sleepSessions($entries, $nowTs, class_exists('SleepStats', false) ? SleepStats::cameraSleepNow($entries, $nowTs) : [], $issues);
         $sessions = array_values(array_filter($sessions, static fn($s) => $s['min'] >= 1));
         $isNight = self::nightTest();
         $sleep = []; $naps = []; $byStop = [];

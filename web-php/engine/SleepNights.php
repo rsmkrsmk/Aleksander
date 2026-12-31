@@ -92,10 +92,8 @@ final class SleepNights
         $quietPct = $minutes > 0 ? round(($minutes - $active) / $minutes * 100, 1) : 0.0;
         $coverage = (float)($s['coverage_pct'] ?? 100);
 
-        if ($coverage < self::LOW_COVERAGE_PCT) $rating = 'brak-danych';
-        elseif ($quietPct >= 90 && $longestQuiet >= 150) $rating = 'spokojna';
-        elseif ($quietPct < 75 || $long > 10) $rating = 'niespokojna';
-        else $rating = 'umiarkowana';
+        // 5.12.0: tu tylko „mało danych”; ocena względem ostatnich 14 nocy powstaje w SleepStats::rate
+        $rating = $coverage < self::LOW_COVERAGE_PCT ? 'brak-danych' : 'umiarkowana';
 
         return [
             'night' => (string)$d['night'],

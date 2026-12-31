@@ -234,7 +234,7 @@ CFG;
     {
         require_once __DIR__ . '/Report.php';
         try {
-            $d = Report::build($entries, $range, $date, $now, static fn() => SleepStats::analyses($entries, 400));
+            $d = Report::build($entries, $range, $date, $now, static fn() => SleepStats::rated($entries, 400));
             if (!$evenEmpty && $d['totals']['entries'] === 0) return ['ok' => false, 'skipped' => true, 'msg' => 'pominięto: brak wpisów w okresie'];
             $pdf = Report::pdf($d);
             $subject = $prefix . $d['brand'] . ' · ' . $d['title'] . ' · ' . $d['subtitle'];
@@ -264,7 +264,7 @@ CFG;
             $first = Report::firstDate($entries);
             if ($first === null) return ['ok' => false, 'skipped' => true, 'msg' => 'pominięto: dziennik jest pusty'];
             $memo = null;
-            $nights = static function () use (&$memo, $entries) { return $memo ??= SleepStats::analyses($entries, 400); };
+            $nights = static function () use (&$memo, $entries) { return $memo ??= SleepStats::rated($entries, 400); };
             $weekFrom = (new DateTimeImmutable($date . ' 12:00'))->modify('-6 days')->format('Y-m-d');
             $specs = [
                 ['day', $first, $date, 'Cały okres — dzień po dniu', 'raporty-caly-okres-dzien-po-dniu'],

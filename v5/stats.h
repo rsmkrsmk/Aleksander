@@ -29,12 +29,16 @@ struct StatsInput {
   time_t now = 0;
   bool timeOk = false, wifiOk = false, night = false;
   const WeatherData *weather = nullptr;
-  const CamSleep *cam = nullptr;  // sen wg kamery (nullptr = brak)
+  const CamSleep *cam = nullptr;  // sen wg kamery (nullptr = brak); ostatnia noc moze byc na zywo (open)
+  const UiLive *live = nullptr;   // lozeczko teraz (nullptr = brak)
 };
 
 // Wypelnia model. charts=false liczy tylko czesc "na zywo" (zegar, licznik, dzis,
 // drzemka, pogoda); charts=true dodatkowo wykresy (5 dni, przerwy, rytm, waga, noce, kapiele).
 void statsCompute(const StatsInput &in, UiModel &m, bool charts, SleepState *sleepOut);
+
+// 5.8.0: dokleja noc na zywo jako ostatnia i dociaga ja do chwili now (miedzy odczytami ze strony sen trwa dalej).
+void camAddLive(CamSleep &cam, const CamSleepNight &live, time_t now);
 
 // Skrot danych wykresow — zmiana => przebudowa biezacej karty panelu.
 uint32_t statsChartsHash(const UiModel &m);

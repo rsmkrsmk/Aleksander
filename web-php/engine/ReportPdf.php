@@ -789,7 +789,7 @@ final class ReportPdf extends tFPDF
         // --- noce z kamery ---
         if ($d['nights']) {
             $this->section('Noce z kamery', 'data nocy = wieczór; analiza z t620');
-            $rate = ['spokojna' => 'spokojna', 'umiarkowana' => 'umiarkowana', 'niespokojna' => 'niespokojna', 'brak-danych' => 'mało danych'];
+            $rate = ['spokojna' => 'spokojniejsza', 'umiarkowana' => 'typowa', 'niespokojna' => 'mniej spokojna', 'brak-danych' => 'mało danych'];   // względem 14 poprzednich nocy
             $rows = [];
             foreach ($d['nights'] as $n) {
                 $settle = $n['settleMin'] !== null && ($n['settleStatus'] ?? '') === 'ok' ? round((float)$n['settleMin']) . ' min' : (($n['settleStatus'] ?? '') === 'aktywny' ? 'aktywny' : '—');

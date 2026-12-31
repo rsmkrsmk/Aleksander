@@ -20,17 +20,18 @@ constexpr int UI_RHYTHM_MAX = 16;
 constexpr int UI_WEEKS = 10;
 constexpr int UI_WPTS = 48;   // maks. punktow pomiarow wagi na wykresie
 constexpr int UI_NIGHTS = 14;
-constexpr int UI_CAM_CELLS = 23;   // pasek nocy: polgodziny od 18:30 do 06:00
+constexpr int UI_CAM_CELLS = 27;   // pasek nocy: polgodziny od 18:30 do 08:00 (5.8.0; starsza strona daje 23, do 06:00)
 constexpr int UI_CAM_WK = 7;       // ostatnie noce na wykresie tygodnia
 // Noc z kamery (obiekt "camDev" w /api/status, liczony na hostingu). Kopiowany memcpy (stale bajty paddingu).
 struct UiCam {
   bool ok;
   char night[8];                  // "31.10" (data wieczoru)
-  uint8_t rating;                 // 1 spokojna, 2 umiarkowana, 3 niespokojna, 4 malo danych
+  uint8_t rating;                 // wzgledem 14 poprzednich nocy: 1 spokojniejsza, 2 typowa, 3 mniej spokojna, 4 malo danych
   uint8_t status;                 // 0 zasnal (settleMin), 1 sen aktywny, 2 nie da sie ustalic
   int settleMin;
   char placed[6], settled[6], sleepFrom[6], sleepTo[6];   // "19:42" lub ""
   int quietPct, longestBlock, wakeCount, cryCount;        // cryCount -1 = brak dzwieku
+  int sleepMin, awakeMin;         // sen i czuwanie w lozeczku (strona 5.12.0+; starsza: 0 i -1)
   char strip[UI_CAM_CELLS + 1];   // '-' brak danych, 'o' poza lozeczkiem, '0'..'9' ruch
   char cry[UI_CAM_CELLS + 1];     // '1' = placz w tym polgodzinie
   int wkN;
@@ -41,9 +42,16 @@ struct UiCam {
   char cmp[120];                  // gotowa linia porownania tygodni
 };
 // Sen wg kamery z ostatnich nocy (/api/device „camSleep”, 5.7.0): od polozenia do konca nocy liczy sie tylko kamera.
-constexpr int CAM_SLEEP_NIGHTS = 16, CAM_SLEEP_SEGS = 10;
-struct CamSleepNight { int32_t placed, end; int32_t from[CAM_SLEEP_SEGS], to[CAM_SLEEP_SEGS]; uint8_t n; bool known; };
+constexpr int CAM_SLEEP_NIGHTS = 17, CAM_SLEEP_SEGS = 10;   // 16 zamknietych nocy + noc na zywo
+struct CamSleepNight { int32_t placed, end; int32_t from[CAM_SLEEP_SEGS], to[CAM_SLEEP_SEGS]; uint8_t n; bool known; bool open; };   // open: ostatni odcinek trwa (noc na zywo)
 struct CamSleep { int n = 0; CamSleepNight night[CAM_SLEEP_NIGHTS] = {}; };
+// Lozeczko teraz (obiekt "live" w /api/device, strona 5.12.0+). Czasy w s od 1970, 0 = brak.
+struct UiLive {
+  uint8_t st = 0;                 // 0 brak danych na zywo, 1 spi, 2 nie spi, 3 zasypia, 4 poza lozeczkiem, 5 lozeczko puste przed noca, 6 przerwa w danych
+  uint8_t alarm = 0;              // 1 kamera nie daje obrazu, 2 serwer domowy (t620) milczy
+  bool tg = false;                // t620 sam wysyla alarm w Telegramie
+  int32_t since = 0, soon = 0, cry = 0, alarmAt = 0;
+};
 struct UiModel {
   bool night = false;
   bool wifiOk = false, storageOk = false, timeOk = false;
@@ -95,6 +103,7 @@ struct UiModel {
   int todayFeed = 0, todayMl = 0, todayDiapers = 0; bool todayBath = false;
   // ostatnia noc z kamery (z /api/status); camRating: 0 brak, 1 spokojna, 2 umiarkowana, 3 niespokojna, 4 malo danych
   char camLine[96] = ""; uint8_t camRating = 0;
+  UiLive live;                    // lozeczko teraz (5.8.0)
   UiCam cam = {};                 // widok "Noc z kamery" na karcie Sen (firmware 5.3+)
 };
 

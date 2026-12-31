@@ -83,7 +83,11 @@ static void computeModel(bool charts) {
   in.night = night;
   in.weather = &w;
   hostCamSleep(camSleep);
+  static UiLive live;
+  static CamSleepNight liveNight;
+  if (hostCamLive(live, liveNight) && in.timeOk) camAddLive(camSleep, liveNight, in.now);
   in.cam = &camSleep;
+  in.live = &live;
   statsCompute(in, model, charts, &sleepState);
   hostCamNight(model.camLine, sizeof model.camLine, &model.camRating);
   hostCamDev(model.cam);
@@ -366,6 +370,7 @@ void appLoop() {
     if (uiScreen() == UiScreen::Diag) buildDiagText();
     uiRefresh(model, changed, diagText);
     telegramCheckSleep(sleepState, hostSleepTelegramEnabled(), timeOk(), time(nullptr));
+    telegramCheckCamera(model.live, timeOk());
   }
   const uint32_t loopUs = micros() - a;
   if (loopUs > loopMaxAcc) loopMaxAcc = loopUs;
