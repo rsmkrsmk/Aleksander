@@ -1,6 +1,6 @@
 {
-    "version": "5.12.1",
-    "generated": "2026-12-31T22:49:35+01:00",
+    "version": "5.12.2",
+    "generated": "2026-12-31T23:03:16+01:00",
     "files": {
         "engine/.htaccess": "16372a5b5ca77802c98cdce5a843998b7668548e",
         "engine/CsvRepository.php": "8a2549b34394645642e9e5ac88b8a1f5adbc1ffe",
@@ -16,7 +16,7 @@
         "engine/SleepAnalysis.php": "946d71f1d293698b9936bb1b498da9d524d1a433",
         "engine/SleepNights.php": "6e1eda9a48d5f0035932e2a09cfe5f55f88a9183",
         "engine/SleepStats.php": "79efab7525e147def23a633c9b1a16078009e26a",
-        "engine/Updater.php": "f4161ed758630d5db1b5c309dc865c4ad347d3a6",
+        "engine/Updater.php": "87f7b2f573bac85b07d5aabd44634a2116c41603",
         "engine/api.php": "695849f64fc63a4a47f619ab75b380014d005c15",
         "engine/bootstrap.php": "58dc6d1882e7f251902995e61bd9e64c72a470f2",
         "engine/config.php": "119ec66041cc01568ed2150dbdabfa254454699e",
@@ -35,7 +35,7 @@
         "ui/app.js": "732486ea583e753715004d7642f77ce3b37ef3ac",
         "ui/fonts/OFL-Manrope.txt": "e271172a9ed0cddc895aabb6509f1c7d880b492d",
         "ui/fonts/manrope.woff": "3e366048777f88471ad10a5db1e54399741583fc",
-        "ui/index.html": "3754f8c38a8fd588ff0cd90c0ce56baeba1b5a01",
+        "ui/index.html": "a1d5d9e893d0a0fc267c19b4b7c84ae8df353c42",
         "ui/index.php": "a2fc7d9deb74e66acb6290cfbe766ba67ea8c530",
         "ui/indexesp.html": "09889753146f04d36477ae6a7252c36cb2a673d5",
         "ui/paths.php": "e45592fb9de01854f95063da8e2df7cf9e34362d"

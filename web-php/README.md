@@ -848,3 +848,6 @@ Po wdrożeniu 5.12.0 dane `parent` i `position` z 55 nocy dało się odczytać p
 - Położenie poprawione w 6 nocach, np. 22.11: 19:15 zamiast 20:25.
 - Na żywo sam ruch tuż po wieczornym karmieniu nie oznacza już „śpi”.
 - Wgranie: Diagnostyka → **Aktualizuj teraz**. Noce przeliczą się same.
+
+### 21.7. Poprawka 5.12.2 (31.12.2026)
+Na komputerze (okno szersze niż 860 px) dolny pasek nawigacji zasłaniał koniec każdej podstrony, m.in. przycisk „Aktualizuj teraz” w Diagnostyce. Zapas na dole jest teraz taki sam na każdej szerokości. Obejście w starszej wersji: zwęź okno przeglądarki poniżej połowy ekranu albo powiększ stronę (Ctrl i +).

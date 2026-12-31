@@ -74,7 +74,7 @@ body{
   transition:background .5s ease,color .35s ease;
 }
 .wrap{width:min(100%,960px);margin:0 auto;padding:max(16px,env(safe-area-inset-top)) clamp(12px,3.5vw,24px) calc(176px + env(safe-area-inset-bottom))}
-@media(min-width:860px){.wrap{padding-bottom:40px}}
+/* 5.12.2: zapas na dolny pasek na każdej szerokości (dawniej 40px od 860px: na komputerze pasek zasłaniał koniec strony) */
 
 h1,h2,h3{margin:0;font-family:var(--fd);font-weight:700;letter-spacing:-.02em;line-height:1.1}
 .eyebrow{font-size:.66rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
