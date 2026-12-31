@@ -13,7 +13,7 @@ declare(strict_types=1);
 
 final class SleepAnalysis
 {
-    const TUNE_VERSION = 4;   // 4 (5.12.0): NightCore - trzy stany snu, wyjecia z lozeczka, dane t620 (parent, position, pose)
+    const TUNE_VERSION = 5;   // 4 (5.12.0): NightCore; 5 (5.12.1): progi rodzica i polozenia dobrane na prawdziwych danych t620
     const T = [
         'activeC' => 4,          // minuta aktywna: >= 4 klatki z ruchem (z 120)
         'settleC' => 12,         // uspokojenie po powrocie do łóżeczka: jak w NightCore
@@ -93,7 +93,7 @@ final class SleepAnalysis
         $emptyTs = self::emptyBlocks($pose);
         $parent = self::parentVisits($d);                      // null = t620 nie wysyła (starsze noce)
         $parMin = null;
-        if ($parent !== null) { $parMin = []; foreach ($parent as $p) for ($i = $idx($p['start']); $i <= $idx($p['end'] - 1); $i++) $parMin[$i] = true; }
+        if ($parent !== null) { $parMin = []; foreach (array_unique(array_map('intval', $d['parent'])) as $t) { $i = $idx($t); if ($i >= 0) $parMin[$i] = ($parMin[$i] ?? 0) + 1; } }
         $posn = (array)($d['position'] ?? []);
         $clsM = array_map('intval', (array)($d['audio']['class_1min'] ?? []));
         $core = NightCore::run([
@@ -310,7 +310,8 @@ final class SleepAnalysis
         return array_map(static fn($b) => ['start' => (int)$b[0], 'end' => (int)$b[1]], $e);
     }
 
-    /** Wizyty rodzica przy łóżeczku z t620 (`parent` = początki przedziałów po 5 s): [{start,end}], przerwy do 60 s łączone. */
+    /** Wizyty rodzica przy łóżeczku z t620 (`parent` = początki przedziałów po 5 s): [{start,end}], przerwy do 60 s łączone.
+     *  Pojedyncze przedziały to zwykle duży ruch samego dziecka (na prawdziwych nocach), więc wizyta ma ich co najmniej 3. */
     public static function parentVisits(array $d): ?array
     {
         if (!array_key_exists('parent', $d) || !is_array($d['parent'])) return null;
@@ -318,9 +319,9 @@ final class SleepAnalysis
         $out = [];
         foreach ($p as $t) {
             $k = count($out) - 1;
-            if ($k >= 0 && $t - $out[$k]['end'] <= 60) $out[$k]['end'] = $t + 5; else $out[] = ['start' => $t, 'end' => $t + 5];
+            if ($k >= 0 && $t - $out[$k]['end'] <= 60) { $out[$k]['end'] = $t + 5; $out[$k]['n']++; } else $out[] = ['start' => $t, 'end' => $t + 5, 'n' => 1];
         }
-        return $out;
+        return array_values(array_map(static fn($v) => ['start' => $v['start'], 'end' => $v['end']], array_filter($out, static fn($v) => $v['n'] >= 3)));
     }
 
     /** Liczba epizodów: zdarzenia z przerwą do $gap s to jeden epizod. */

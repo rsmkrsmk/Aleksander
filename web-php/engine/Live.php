@@ -46,7 +46,7 @@ final class Live
             $m += ['night' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($d['night'] ?? '')) ? (string)$d['night'] : date('Y-m-d', $ws),
                    'ws' => $ws, 'we' => $we, 'c' => $ints($c, -1, 600), 'lv' => $ints($d['lv'] ?? [], -1, 120),
                    'cls' => $str($d['cls'] ?? '', '0-4'), 'pos' => $str($d['pos'] ?? '', '01'),
-                   'par' => array_values(array_unique(array_filter(array_map('intval', (array)($d['par'] ?? [])), static fn($v) => $v >= 0 && $v < $n))),
+                   'par' => self::parMinutes($d['par'] ?? [], $n),
                    'cry' => array_slice(array_values(array_filter(array_map(static fn($x) => is_array($x) ? [(int)($x[0] ?? 0), (int)($x[1] ?? 0)] : null, (array)($d['cry'] ?? [])))), -20)];
         }
         $dir = SleepNights::dir();
@@ -56,6 +56,20 @@ final class Live
             return [500, ['message' => 'Nie udało się zapisać stanu na żywo.']];
         }
         return [200, ['ok' => true, 'state' => $st['state']]];
+    }
+
+    /** Minuty z rodzicem: [[minuta, ile przedziałów po 5 s]]; starsze skrypty t620 wysyłały same numery minut. */
+    private static function parMinutes($a, int $n): array
+    {
+        $o = [];
+        foreach (array_slice((array)$a, 0, 1440) as $v) { [$i, $k] = is_array($v) ? [(int)($v[0] ?? -1), (int)($v[1] ?? 0)] : [(int)$v, 3]; if ($i >= 0 && $i < $n) $o[$i] = max(1, min(12, $k)); }
+        ksort($o);
+        return array_map(static fn($i, $k) => [$i, $k], array_keys($o), $o);
+    }
+    private static function parMap(array $p): ?array
+    {
+        $o = []; foreach ($p as $v) if (is_array($v)) $o[$v[0]] = $v[1]; else $o[$v] = true;
+        return $o ?: null;
     }
 
     /** Stan z jednej wiadomości. $old = poprzedni stan (trzyma zapowiedź pobudki). */
@@ -71,7 +85,7 @@ final class Live
         $feeds = array_keys($feeds); sort($feeds);
         $core = NightCore::run(['ws' => $ws, 'c' => $c, 'cls' => array_map('intval', $m['cls'] !== '' ? str_split($m['cls']) : []),
             'feeds' => array_values(array_filter($feeds, static fn($t) => $t >= $ws - 7200 && $t <= $now)),
-            'par' => $m['par'] ? array_fill_keys($m['par'], true) : null, 'pos' => $m['pos'] !== '' ? str_pad($m['pos'], $n, '?') : null, 'last' => $n, 'live' => true]);
+            'par' => self::parMap($m['par']), 'pos' => $m['pos'] !== '' ? str_pad($m['pos'], $n, '?') : null, 'last' => $n, 'live' => true]);
 
         $o['state'] = 'przed'; $o['since'] = null;
         if ($core['placed'] !== null) {
@@ -128,14 +142,11 @@ final class Live
     {
         $last = []; for ($i = min($n, strlen($pos)) - 1; $i >= max(0, $n - 12) && count($last) < 6; $i--) if ($pos[$i] !== '?') $last[] = $pos[$i];
         if (count($last) < 4) return $o;
-        $zero = count(array_keys($last, '0', true)); $works = substr_count($pos, '0') >= 10;
+        $zero = count(array_keys($last, '0', true));
         if ($zero >= count($last) - 1 && $last[0] === '0' && $o['state'] !== 'poza') {
             $b = $n - 1; for ($i = $n - 1; $i > $placed && $pos[$i] !== '1'; $i--) if ($pos[$i] === '0') $b = $i;
             if (substr_count(substr($pos, $placed, max(0, $b - $placed)), '1') < 5) { $o['state'] = 'przed'; $o['since'] = null; $o['placed'] = null; $o['segs'] = []; }   // to jeszcze nie było położenie
             else { $o['state'] = 'poza'; $o['since'] = $at($b); }
-        } elseif ($zero === 0 && $works && $o['state'] === 'poza') {
-            $b = $n - 1; for ($i = $n - 1; $i > $placed && $pos[$i] !== '0'; $i--) if ($pos[$i] === '1') $b = $i;
-            $o['state'] = 'zasypia'; $o['since'] = $at($b);                         // wróciło spokojnie; za chwilę będzie „śpi”
         }
         return $o;
     }

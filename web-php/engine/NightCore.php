@@ -24,7 +24,11 @@ final class NightCore
         'awayAlone' => 14,       // wyjęcie rozpoznane z samego śladu: >= 14 min zera ...
         'awayBack' => 80,        // ... i powrót z ruchem >= 80 w ciągu 4 min
         'awayDiary' => 5,        // z karmieniem w dzienniku: >= 5 min
-        'awayT620' => 4,         // z potwierdzeniem z t620 (puste łóżeczko, rodzic na początku i końcu): >= 4 min
+        'awayT620' => 4,         // t620 widzi puste łóżeczko: >= 4 min
+        'awayPar' => 12,         // rodzic przy łóżeczku przy wyjęciu i przy odłożeniu, bez wpisu w dzienniku: >= 12 min
+        'parOne' => 3, 'parBoth' => 6,           // „rodzic” liczony w przedziałach po 5 s: 1-2 to zwykle samo dziecko; razem z obu stron >= 6
+        'fillAfter' => 40,
+        'liveWait' => 90,       // noc trwa: na „cichy wieczór” czekamy 90 min od karmienia
         'awayJoin' => 5,         // dwa wyjęcia w odstępie do 5 min to jedno
         'feedBefore' => 13, 'feedAfter' => 35,   // karmienie w dzienniku: od 13 min przed wyjęciem do 35 min po nim
         'goneMin' => 90,         // koniec nocy: po silnym ruchu >= 90 min zera albo zero do końca okna z karmieniem
@@ -40,7 +44,7 @@ final class NightCore
         'parentMaxPct' => 20,    // gdy „rodzic” jest w > 20% minut nocy, ten sygnał jest niewiarygodny
     ];
 
-    /** @param array $in ws, n, c, cls, feeds, par (?array minuta=>true), pos (?string), empty ([[od,do]] minuty), last (ostatnia znana minuta+1), live */
+    /** @param array $in ws, n, c, cls, feeds, par (?array minuta=>ile przedziałów 5 s z rodzicem albo true), pos (?string), empty ([[od,do]] minuty), last (ostatnia znana minuta+1), live */
     public static function run(array $in): array
     {
         $T = self::T; $ws = (int)$in['ws']; $c = $in['c']; $n = count($c);
@@ -52,6 +56,7 @@ final class NightCore
 
         // sygnały z t620 tylko wtedy, gdy są wiarygodne
         $par = $in['par'] ?? null;
+        if ($par !== null) $par = array_map(static fn($v) => $v === true ? $T['parOne'] : (int)$v, $par);   // minuta => liczba przedziałów po 5 s
         if ($par !== null && (!$par || count($par) > $T['parentMaxPct'] / 100 * max(1, $have))) $par = null;
         $pos = $in['pos'] ?? null;
         if ($pos !== null && (strlen($pos) < $last || substr_count($pos, '1') < 60)) $pos = null;
@@ -60,7 +65,7 @@ final class NightCore
         foreach ($in['empty'] ?? [] as [$a, $b]) for ($i = max(0, $a); $i <= min($n - 1, $b); $i++) $gone[$i] = true;
 
         $maxIn = static function (int $a, int $b) use ($c, $n): int { $m = 0; for ($i = max(0, $a); $i < min($n, $b); $i++) if ($c[$i] > $m) $m = $c[$i]; return $m; };
-        $parIn = static function (int $a, int $b) use ($par): bool { if ($par === null) return false; for ($i = $a; $i <= $b; $i++) if (isset($par[$i])) return true; return false; };
+        $parSum = static function (int $a, int $b) use ($par): int { $s = 0; if ($par !== null) for ($i = $a; $i <= $b; $i++) $s += $par[$i] ?? 0; return $s; };
 
         // ---- przedziały zera po silnym ruchu
         $pre = static function (int $i) use ($c): int {      // najsilniejszy ruch w ostatnich 6 minutach z danymi
@@ -106,14 +111,21 @@ final class NightCore
             if ($place === null || $en > 1.5 * $bestE) { $place = $a; $bestE = $en; }
             $prevE = $e;
         }
-        if ($pos !== null && $place !== null) {   // t620 widzi, od kiedy łóżeczko jest zajęte: położenie to ten moment, a nie późniejszy silniejszy ruch
-            $j = $place; $yes = 0; while ($j > 0 && $place - $j < 60 && !$gone[$j - 1]) { $j--; if ($pos[$j] === '1') $yes++; }
-            $z = 0; for ($i = max(0, $j - 10); $i < $j; $i++) if ($gone[$i]) $z++;
-            if ($j < $place && $z >= 5 && $yes >= 0.5 * ($place - $j)) $place = $j;
+        // t620 widzi, kiedy puste łóżeczko się zapełnia: ostatni odcinek „nie ma” (>= 5 min), po którym przy łóżeczku był rodzic i jest ruch
+        if ($pos !== null && $par !== null && $place !== null) {
+            for ($e = min($lim, $last, $place + $T['fillAfter'] + 1) - 1; $e > 5; $e--) {
+                if ($gone[$e] || !$gone[$e - 1]) continue;
+                $z = $e - 1; while ($z > 0 && $gone[$z - 1]) $z--;
+                if ($e - $z < 5) continue;
+                if ($z <= $place + 20 && $parSum($e - 3, $e + 3) >= $T['parOne'] && $maxIn($e - 3, $e + 5) >= $T['settleC']) {
+                    for ($i = max(0, $e - 3); $i <= $e + 4; $i++) if (($c[$i] ?? 0) >= $T['settleC'] || isset($par[$i])) { $place = $i; $src = 't620'; break; }
+                }
+                break;
+            }
         }
         $f = null; foreach ($fm as $m) if ($m <= $lim) $f = $m;
         if (isset($in['placed'])) { $place = (int)$in['placed']; $src = 'stałe'; }
-        elseif ($place === null || ($f !== null && $place - $f > 100)) {   // cichy wieczór albo przerwa w danych: pierwszy ruch po wieczornym karmieniu
+        elseif (($place === null || ($f !== null && $place - $f > 100)) && (!$live || $last - ($f ?? 0) > $T['liveWait'])) {   // cichy wieczór albo przerwa w danych: pierwszy ruch po wieczornym karmieniu
             for ($i = max(0, ($f ?? 0) + 5); $i < $lim; $i++) if ($c[$i] >= $T['settleC']) { $place = $i; $src = $f !== null ? 'dziennik' : 'ruch'; break; }
         }
 
@@ -146,18 +158,22 @@ final class NightCore
             $L = $b - $a; $g = 0; for ($i = $a; $i < $b; $i++) if ($gone[$i]) $g++;
             $feed = null;
             foreach ($fm as $m) if ($m >= $place + 3 && $m >= $a - $T['feedBefore'] && $m <= min($b, $a + $T['feedAfter']) + 5 && !isset($used[$m])) { $feed = $m; break; }
-            $t620 = $g >= max(2, 0.4 * $L) || ($parIn($a - 3, $a + 1) && ($parIn($b - 1, $b + 3) || $tail));
+            // t620: puste łóżeczko albo rodzic przy wyjęciu i przy odłożeniu. Gdy dane o rodzicu są, a nikogo nie było, to dziecko po prostu spało spokojnie
+            $emp = $g >= max(2, 0.4 * $L); $p1 = $parSum($a - 4, $a + 1); $p2 = $tail || $cut ? 0 : $parSum($b - 1, $b + 4);
+            $both = $p1 >= $T['parOne'] && ($p2 >= $T['parOne'] || $tail || $cut); $some = $p1 + $p2 >= ($tail || $cut ? $T['parOne'] : $T['parBoth']);
+            $t620 = $emp || $both || ($some && $feed !== null);
+            if ($par !== null && !$t620) continue;
             if (!$strong && $feed === null) continue;
             $late = $a - $s0 >= 240;
-            if ($late && $tail && ($L >= $T['goneMin'] || (($feed !== null || $t620) && $L >= $T['goneDiary']))) { $res['morning'] = $a; break; }
+            if ($late && $tail && ($L >= $T['goneMin'] || (($live ? $emp || ($feed !== null && $some) : $feed !== null || $t620) && $L >= $T['goneDiary']))) { $res['morning'] = $a; break; }
             if ($tail || $cut) {   // noc trwa albo urwały się dane: wyjęcie bez powrotu tylko z potwierdzeniem
-                if (($feed !== null && $L >= $T['awayDiary']) || ($t620 && $L >= $T['awayT620'])) { $away[] = [$a, $cut ? $b : null, $feed, $t620]; if ($feed !== null) $used[$feed] = 1; }
+                if (($feed !== null && $L >= $T['awayDiary']) || ($emp && $L >= $T['awayT620'])) { $away[] = [$a, $cut ? $b : null, $feed, $t620]; if ($feed !== null) $used[$feed] = 1; }
                 continue;
             }
-            $ok = ($L >= $T['awayAlone'] && $post >= $T['awayBack'])
+            $ok = ($par === null && $L >= $T['awayAlone'] && $post >= $T['awayBack'])
                || ($feed !== null && $L >= $T['awayDiary'] && $post >= 40)
                || ($feed !== null && $L >= 12)
-               || ($t620 && $L >= $T['awayT620']);
+               || ($emp && $L >= $T['awayT620']) || ($both && $L >= $T['awayPar']);
             if (!$ok) continue;
             if ($feed !== null) $used[$feed] = 1;
             $k = count($away) - 1;
@@ -194,7 +210,7 @@ final class NightCore
             // co zakończyło czuwanie: karmienie (zaraz potem poza łóżeczkiem), rodzic przy łóżeczku albo dziecko samo
             $kind = $par !== null ? 'samo' : null; $react = null;
             foreach ($away as [$x]) if ($x >= $a && $x - $b <= 6) { $kind = 'karmienie'; $react = max(0, $x - $a); }
-            if ($kind !== 'karmienie' && $par !== null) for ($i = $a; $i <= $b + 3; $i++) if (isset($par[$i])) { $kind = 'rodzic'; $react = $i - $a; break; }
+            if ($kind !== 'karmienie' && $par !== null) for ($i = $a; $i <= $b + 3; $i++) if ($parSum($i, $i + 1) >= $T['parOne']) { $kind = 'rodzic'; $react = $i - $a; break; }
             if ($live && $b >= $last - 3 && $kind === 'samo') $kind = null;       // jeszcze trwa
             $res['wakes'][] = [$a, $b + 1, $kind, $react];
         }

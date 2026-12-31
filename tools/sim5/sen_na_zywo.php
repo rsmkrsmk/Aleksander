@@ -4,11 +4,13 @@ $e = (new CsvRepository($argv[2]))->allEntries(); $d = json_decode(file_get_cont
 $ws = $d['window']['start_ts']; $c = [];
 foreach (array_chunk($d['feat']['c'], 12) as $x) { $h = array_filter($x, fn($v) => $v >= 0); $c[] = $h ? array_sum($h) : -1; }
 $lv = $d['audio']['level_1min'] ?? []; $cls = implode('', array_map(fn($v) => $v < 0 ? '?' : $v, $d['audio']['class_1min'] ?? []));
+$p = $d['position']['baby_1min'] ?? ''; if (is_array($p)) $p = implode('', array_map(fn($v) => $v < 0 ? '?' : $v, $p));   // dane t620, gdy sa w pliku nocy
+$pc = []; foreach ($d['parent'] ?? [] as $t) { $i = intdiv($t - $ws, 60); $pc[$i] = ($pc[$i] ?? 0) + 1; } $par = []; foreach ($pc as $i => $k) $par[] = [$i, $k];
 mt_srand(crc32($argv[3])); $st = null; $out = []; $dir = SleepNights::dir();
 for ($n = 20; $n < count($c); $n += 7) {
     $t0 = $ws + 60 * $n + mt_rand(0, 40);
     $m = ['rx' => $t0, 'ts' => $t0, 'idle' => false, 'as' => '18:30', 'ae' => '08:00', 'frameAge' => 5, 'tg' => false, 'night' => $argv[3], 'ws' => $ws, 'we' => $d['window']['end_ts'],
-          'c' => array_slice($c, 0, $n), 'lv' => array_slice($lv, 0, $n), 'cls' => substr($cls, 0, $n), 'pos' => '', 'par' => [], 'cry' => []];
+          'c' => array_slice($c, 0, $n), 'lv' => array_slice($lv, 0, $n), 'cls' => substr($cls, 0, $n), 'pos' => substr($p, 0, $n), 'par' => array_values(array_filter($par, fn($v) => $v[0] < $n)), 'cry' => []];
     $st = Live::compute($m, $e, $t0, $st); file_put_contents($dir . '/live_state.json', json_encode($st));
     $now = $t0 + mt_rand(0, 300);                                                  // urzadzenie liczy do 5 min po odczycie ze strony
     $cam = SleepStats::cameraSleep($e, 16);
