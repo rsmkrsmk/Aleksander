@@ -799,10 +799,10 @@ Każda minuta od położenia do rana ma jeden stan:
 | **spokojny sen** | najwyżej 1 klatka z ruchem w minucie (pojedyncze drgnięcie między spokojnymi minutami nie przerywa) |
 | **niespokojny sen** | rusza się przez sen — to nadal sen |
 | **czuwanie** | co najmniej 4 z 5 minut prawie ciągłego ruchu (≥ 50 ze 120 klatek) albo ruch z płaczem |
-| **poza łóżeczkiem** | silny ruch, potem zupełny spokój i znowu silny ruch. Sam ślad musi trwać ≥ 14 min; z karmieniem w dzienniku wystarczy 5 min, z danymi t620 (rodzic, puste łóżeczko) 4 min |
+| **poza łóżeczkiem** | silny ruch, potem zupełny spokój i znowu silny ruch. Gdy są dane t620 (noce od 5.11.2026): puste łóżeczko ≥ 4 min albo rodzic przy wyjęciu i przy odłożeniu (≥ 12 min, z karmieniem w dzienniku ≥ 5 min); bez rodzica to po prostu spokojny sen. Bez danych t620: ślad ≥ 14 min albo ≥ 5 min z karmieniem w dzienniku |
 
-- **Położenie:** pierwszy silny ruch wieczorem, chyba że późniejszy jest wyraźnie (1,5×) silniejszy. Gdy t620 widzi, od której minuty łóżeczko jest zajęte, liczy się ta minuta.
-- **Dane z t620** (`parent`, `position`) mają pierwszeństwo przed zgadywaniem z ruchu, o ile są wiarygodne („rodzic” w najwyżej 20% minut).
+- **Położenie:** pierwszy silny ruch wieczorem, chyba że późniejszy jest wyraźnie (1,5×) silniejszy. Gdy t620 widzi, że puste łóżeczko (≥ 5 min) się zapełniło, a był przy nim rodzic, liczy się ta minuta.
+- **Dane z t620** (`parent`, `position`) mają pierwszeństwo przed zgadywaniem z ruchu, o ile są wiarygodne („rodzic” w najwyżej 20% minut). Rodzic to co najmniej 3 przedziały po 5 s (15 s): pojedyncze to zwykle duży ruch samego dziecka.
 - **Puste łóżeczko:** próg nie jest już stały (8), tylko względem spokojnych obrazów z danej nocy; t620 liczy swój próg na żywo z 7 ostatnich nocy.
 - Wynik na prawdziwych nocach: 68 z 69 nocnych karmień z dziennika ma swoje wyjęcie, z samego obrazu 43 z 69. Zasypianie typowo 11 min, czuwanie 13 min, spokojna część snu 58%.
 
@@ -832,4 +832,19 @@ Każda minuta od położenia do rana ma jeden stan:
 4. **Urządzenie:** firmware 5.8.0 (`README.md`).
 5. Gdyby coś było nie tak: „Cofnij aktualizację z …”. Dane się nie zmieniają.
 
-Sprawdzone na kopii w układzie hostingu z prawdziwym dziennikiem i nocami; sen na urządzeniu i na stronie zgodny w 3390 chwilach trwających nocy (`tools/sim5/sen_na_zywo.py`) i 820 zamkniętych (`sen_porownanie.py`). **Niesprawdzone na prawdziwych danych:** reguły używające `parent` i `position` z t620 (sprawdzone tylko na danych sztucznych) oraz rozpoznawanie boku i brzucha.
+Sprawdzone na kopii w układzie hostingu z prawdziwym dziennikiem i nocami; sen na urządzeniu i na stronie zgodny w 3390 chwilach trwających nocy (`tools/sim5/sen_na_zywo.py`) i 820 zamkniętych (`sen_porownanie.py`). **Niesprawdzone na prawdziwych danych:** rozpoznawanie boku i brzucha.
+
+### 21.6. Poprawka 5.12.1 (31.12.2026): progi z prawdziwych danych t620
+Po wdrożeniu 5.12.0 dane `parent` i `position` z 55 nocy dało się odczytać przez `/api/sleep-raw`. Porównanie z dziennikiem pokazało, że reguły ułożone na sztucznych danych były za łagodne:
+
+| | 5.12.0 | 5.12.1 |
+|---|---|---|
+| wyjęcia bez karmienia w dzienniku (dziecko wróciło) | 18 | 2 |
+| nocne karmienia mające wyjęcie, bez zaglądania do dziennika | 53 z 72 | 50 z 72 |
+| stan na żywo zgodny z zamkniętą nocą | 90,3% | 94,2% |
+
+- Prawie wszystkie z 19 „brakujących” karmień to poranne, wpisane kilka minut po końcu snu; sen kończy się wtedy we właściwej chwili. Naprawdę bez wyjęcia są 4, z czego 3 w nocach z przerwą w nagraniu.
+- „Rodzic” w 1–2 przedziałach po 5 s to zwykle samo dziecko. Prawdziwe wyjęcia mają go typowo 4–10 z każdej strony.
+- Położenie poprawione w 6 nocach, np. 22.11: 19:15 zamiast 20:25.
+- Na żywo sam ruch tuż po wieczornym karmieniu nie oznacza już „śpi”.
+- Wgranie: Diagnostyka → **Aktualizuj teraz**. Noce przeliczą się same.
