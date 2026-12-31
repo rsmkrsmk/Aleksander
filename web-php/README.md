@@ -24,6 +24,7 @@ Strona opieki nad niemowlęciem: wpisy (karmienia, sen, pieluchy, waga, kąpiele
 18. [Optymalizacje 5.9.0 (7.12.2026)](#18-optymalizacje-590-7122026)
 19. [Aktualizacja strony z GitHuba (5.10.0)](#19-aktualizacja-strony-z-githuba-5100)
 20. [Poprawki 5.11.0 (24.12.2026)](#20-poprawki-5110-24122026)
+21. [Noc na nowo i łóżeczko na żywo 5.12.0 (31.12.2026)](#21-noc-na-nowo-i-łóżeczko-na-żywo-5120-31122026)
 
 ---
 
@@ -52,6 +53,8 @@ Podział jest celowy: **silnik** wystawia API (JSON), z którego korzysta strona
 | `bootstrap.php` | wybiera magazyn wg configu (przy awarii bazy wraca do CSV) |
 | `api.php` | publiczne API HTTP (`/api/*`, `/export.csv`) + CORS |
 | `SleepNights.php` | noce z kamery: odbiór pliku nocy, podstawowe wskaźniki, magazyn `data/noce/` |
+| `NightCore.php` | (od 5.12.0) rdzeń nocy: położenie, zaśnięcie, wyjęcia, pobudki i stan każdej minuty; wspólny dla nocy zakończonej i trwającej (rozdział 21.1) |
+| `Live.php` | (od 5.12.0) łóżeczko na żywo: odbiór z t620, stan teraz, zapowiedź pobudki, alarm braku obrazu (rozdział 21.4) |
 | `SleepAnalysis.php` | analiza jednej nocy: położenie i zasypianie, okres snu, spokojne bloki, przebudzenia, rytm, kobierzec, zmiany pozycji, strefy, dźwięk (rozdział 10.4); wszystkie progi w `SleepAnalysis::T` |
 | `SleepStats.php` | wiele nocy: pamięć podręczna analiz, ostatnia noc, trend tydzień do tygodnia, wpływ dnia na noc (rozdział 10.5) |
 | `development_tips.php` | wskazówki dnia 0–600 |
@@ -87,6 +90,8 @@ Wszystko w katalogu danych (`panel-data/` na hostingu, `data/` w repo). Katalog 
 | `noce/analiza/RRRR-MM-DD.json` | pamięć podręczna analizy nocy; liczona od nowa sama, gdy zmieni się plik nocy, progi albo wpisy dziennika z tej doby (można bezpiecznie usunąć cały katalog) |
 | `noce/analiza/stats_<dni>.json` | pamięć wyniku `/api/sleep-stats` (od 3.11.2026): liczona od nowa po nowej nocy, zmianie dziennika albo następnego dnia |
 | `noce/analiza/sen.json` | (od 5.11.0) sen wg kamery z każdej nocy; liczony od nowa sam (można usunąć) |
+| `noce/live.json`, `noce/live_state.json` | (od 5.12.0) ostatnia wiadomość na żywo z t620 i stan z niej policzony (można usunąć) |
+| `noce/analiza/nie_karmienia.json` | (od 5.12.0) propozycje karmień z kamery odrzucone przyciskiem „To nie karmienie” |
 | `kopie/karmienia-RRRR-MM-DD.csv` | (od 5.11.0) codzienna kopia danych sprzed pierwszej zmiany dnia, 30 ostatnich |
 | `ostatnie-zapisy.json` | (od 5.11.0) identyfikatory zapisów z ostatnich minut — żeby podwójne dotknięcie nie dodało wpisu dwa razy (można usunąć) |
 | `cache/status.json` | odpowiedź `/api/status` sprzed najwyżej 15 s (można usunąć) |
@@ -173,9 +178,13 @@ Adresy względem strony: `https://phpmapy1.webd.pro/api/<nazwa>` (albo wprost `�
 | `GET /export.csv` i `GET /api/export.csv` | cały CSV; pobiera go urządzenie |
 | `GET /api/revision` | `{"rev":N,"stamp":"czas-rozmiar","count":-1,"updatedAt":…,"nrev":M}` (od 5.5.0). `rev` rośnie przy każdej zmianie danych przez stronę; `stamp` = czas modyfikacji i rozmiar pliku danych (zmienia się też przy podmianie pliku w cPanel); `nrev` = znacznik nocy z kamery i ustawień (zmienia się po nowej nocy z t620 albo zmianie ustawienia). Odpowiedź nie czyta już pliku CSV; `count` zostaje dla zgodności (zawsze −1) |
 | `GET /api/status` | stan do panelu (od 3.11.2026 z pamięcią 15 s w `panel-data/cache/status.json`; `night` z godzin nocy t620 z plików nocy, np. 20:30–06:00): wiek, statystyki dnia, sen (`czuwa`/`okno`/`przekroczone`/`spi`), ustawienia (`sleepTelegram`), `camNight` — skrót ostatniej zakończonej nocy z kamery (urządzenie pokazuje go na karcie Sen), `camDev` — płaski obiekt do widoku „Noc z kamery” na urządzeniu (firmware 5.3+): `night`, `rating` (1–4), `settleStatus`, `settleMin`, `placed`/`settled`/`sleepFrom`/`sleepTo` (HH:MM), `quietPct`, `longestBlock`, `wakeCount`, `cryCount` (−1 brak dźwięku), `strip` (23 znaki na pół godziny od 18:30: `-` brak danych, `o` poza łóżeczkiem, `0`–`9` ruch), `cry` (23 znaki `0`/`1`), `wk` (do 7 nocy `d.mm:zasypianie:spokój_h×10:ocena` rozdzielone `;`, zasypianie −1 brak, −2 sen aktywny), `cmp` (gotowa linia porównania 7 nocy z 7 wcześniejszymi) |
-| `GET /api/device` | lekka odpowiedź dla urządzenia (firmware 5.4+): tylko `sleepTelegram`, `camNight`, `camDev` (format jak w `/api/status`), od 5.11.0 `camSleep` (sen wg kamery z 16 nocy: `położenie,koniec,znana pobudka 0/1,od-do\|od-do;…` w minutach od 1970); od 5.5.0 z pamięcią w `cache/device.json` |
+| `GET /api/device` | lekka odpowiedź dla urządzenia (firmware 5.4+): tylko `sleepTelegram`, `camNight`, `camDev` (format jak w `/api/status`), od 5.11.0 `camSleep` (sen wg kamery z 16 nocy: `położenie,koniec,znana pobudka 0/1,od-do\|od-do;…` w minutach od 1970), od 5.12.0 `camLive` (trwająca noc w tym samym formacie, trzecia liczba: śpi teraz 0/1) i `live` (`st` 1 śpi, 2 nie śpi, 3 zasypia, 4 poza łóżeczkiem, 5 przed nocą, 6 przerwa w danych; `since`, `soon`, `cry`, `alarmAt` w minutach od 1970, 0 = brak; `alarm` 1 kamera, 2 t620; `tg` 1 = Telegram wysyła t620); `strip` i `cry` mają od 5.12.0 27 znaków (do 8:00); od 5.5.0 z pamięcią w `cache/device.json` |
 | `GET /api/entries?date=RRRR-MM-DD` | wpisy z jednego dnia (każdy z `date`, `time`, `type`, `label`, `ml`, minutami piersi i `lineIndex`) |
 | `GET /api/sleep-sessions?days=60` | (od 5.11.0) gotowe sesje snu: `sessions` = `[od, do, źródło, minuty szacunku, trwa]` (czas w sekundach od 1970; źródło `k` kamera, `p` przycisk, `s` szacunek) — te same, co w statusie i raportach (rozdział 20.1) |
+| `POST /api/live` | (od 5.12.0) z t620 co minutę w nocy, co 15 min w dzień: ruch, dźwięk i obecność dziecka w każdej minucie trwającej nocy (`multipart`, pole `file`, JSON do 64 KB); `400` przy złym pliku |
+| `GET /api/live` | (od 5.12.0) stan łóżeczka teraz (to samo pole `live` jest w `/api/status`) |
+| `POST /api/cam-feed-dismiss` | (od 5.12.0) `from` = początek propozycji karmienia z kamery (`camFeeds` w `/api/status`), której nie pokazywać więcej |
+| `GET /api/sleep-raw?night=RRRR-MM-DD` | (od 5.12.0) surowy plik nocy z t620 (liczby, bez obrazu) — do strojenia progów |
 | `GET /api/data-backups` | (od 5.11.0) codzienne kopie danych: `count`, `keep`, `first`, `last`, `bytes` |
 | `GET /api/weight-series` | `points` (ważenia), `weeks` (słupki przyrostu), `recent` (trend ~14 dni), `today` (dzień życia), `birthWeightG` |
 | `GET /api/bath-calendar` | kąpiele: kalendarz i podsumowanie |
@@ -261,6 +270,8 @@ curl -s -X POST "https://phpmapy1.webd.pro/api/sleep-night" -F "file=@/data/dane
 
 ### 10.3 Wskaźniki (`SleepNights::metrics`)
 
+> Od 5.12.0 ocena nocy to porównanie z 14 poprzednimi nocami (rozdział 21.2). Tabela opisuje wskaźniki pomocnicze; stałe progi oceny już nie obowiązują.
+
 Kamera widzi tylko ruch, więc to **nie jest pomiar faz snu**, tylko orientacyjna ocena spokoju.
 
 | Wskaźnik | Definicja |
@@ -275,6 +286,8 @@ Kamera widzi tylko ruch, więc to **nie jest pomiar faz snu**, tylko orientacyjn
 Progi są stałymi w `SleepNights.php` (`EPISODE_GAP_MIN`, `LONG_EPISODE_MIN`, `LOW_COVERAGE_PCT`) i w `metrics()`.
 
 ### 10.4 Analiza nocy (`SleepAnalysis.php`)
+
+> **Od 5.12.0** położenie, wyjęcia, zaśnięcie, spokojny sen, przebudzenia i kobierzec liczy `NightCore.php` według zasad z rozdziału 21.1. W tabeli niżej aktualne są nadal: sen aktywny, rytm, zmiany pozycji, strefy i dźwięk.
 
 Liczona z wersji 2 pliku nocy (cechy ruchu co 5 s z okna 18:30–06:00) i wpisów dziennika z tej doby. Noce w wersji 1 dostają tylko to, co da się policzyć z osi minut. Progi: tablica `SleepAnalysis::T`; po zmianie progu podnosi się `TUNE_VERSION` i wszystkie noce przeliczają się przy następnym odczycie. Szczegóły i uzasadnienie: `docs/PROJEKT_ANALIZA_NOCY.md`.
 
@@ -771,3 +784,52 @@ Jedna funkcja `Domain::sleepSessions` liczy sen dla statusu, statystyk, raportó
 4. Gdyby coś było nie tak: „Cofnij aktualizację z …” w tym samym miejscu. Dane się nie zmieniają.
 
 Sprawdzone na kopii w układzie hostingu: na danych bez kamery i przycisków wszystkie liczby takie same jak w 5.10.0 (poza opisanymi wyżej zmianami); zapis przy pełnym dysku (879 nieudanych prób, 0 urwanych wierszy); sen na stronie i w urządzeniu zgodny w 920 porównaniach (`tools/sim5/sen_porownanie.py`). Nie sprawdzono na prawdziwym hostingu.
+
+## 21. Noc na nowo i łóżeczko na żywo 5.12.0 (31.12.2026)
+
+Punkty 1–11 i 16–19 z dokumentu `kamera-nowe-dane-31-12-26.md`. Wszystkie progi dobrane i sprawdzone na 61 prawdziwych nocach (31.10–30.12.2026) i porównane z karmieniami z dziennika. Format pliku danych się nie zmienił; starszy firmware i starsze skrypty t620 działają dalej (bez nowych pól).
+
+> **5.11.0 pokazywała za mało snu z kamery** (typowo 5,2 h na noc), bo każde dłuższe poruszenie liczyła jako pobudkę. 5.12.0 to naprawia: typowa noc ma 10,5–11 h. Jeśli na hostingu jest 5.11.0, zaktualizuj ją od razu do 5.12.0.
+
+### 21.1. Trzy stany nocy (1, 3, 4)
+Każda minuta od położenia do rana ma jeden stan:
+
+| Stan | Zasada |
+|---|---|
+| **spokojny sen** | najwyżej 1 klatka z ruchem w minucie (pojedyncze drgnięcie między spokojnymi minutami nie przerywa) |
+| **niespokojny sen** | rusza się przez sen — to nadal sen |
+| **czuwanie** | co najmniej 4 z 5 minut prawie ciągłego ruchu (≥ 50 ze 120 klatek) albo ruch z płaczem |
+| **poza łóżeczkiem** | silny ruch, potem zupełny spokój i znowu silny ruch. Sam ślad musi trwać ≥ 14 min; z karmieniem w dzienniku wystarczy 5 min, z danymi t620 (rodzic, puste łóżeczko) 4 min |
+
+- **Położenie:** pierwszy silny ruch wieczorem, chyba że późniejszy jest wyraźnie (1,5×) silniejszy. Gdy t620 widzi, od której minuty łóżeczko jest zajęte, liczy się ta minuta.
+- **Dane z t620** (`parent`, `position`) mają pierwszeństwo przed zgadywaniem z ruchu, o ile są wiarygodne („rodzic” w najwyżej 20% minut).
+- **Puste łóżeczko:** próg nie jest już stały (8), tylko względem spokojnych obrazów z danej nocy; t620 dodatkowo uczy się progu z Twoich etykiet.
+- Wynik na prawdziwych nocach: 68 z 69 nocnych karmień z dziennika ma swoje wyjęcie, z samego obrazu 43 z 69. Zasypianie typowo 11 min, czuwanie 13 min, spokojna część snu 58%.
+
+### 21.2. Ocena i trendy (2, 5)
+- Noc jest porównywana z **14 poprzednimi** (co najmniej 5): czuwanie, spokojna część snu, wybudzenia i płacz. Wynik: *spokojniejsza niż zwykle*, *typowa*, *mniej spokojna niż zwykle*. Pod oceną są liczby tej nocy i zwykłe. Na 61 nocach: 40 typowych, 12 spokojniejszych, 8 mniej spokojnych, 1 bez danych.
+- Tygodnie i ocena liczą się w **stałych godzinach 20:00–6:00**, więc wydłużenie nagrania do 8:00 nie zmienia trendu.
+- Kobierzec i pasek nocy sięgają 8:00.
+
+### 21.3. Karmienia, uspokajanie, ułożenie (6, 7, 9, 10, 11)
+- **Karmienie z kamery (Start):** gdy dziecka nie było w łóżeczku, a w dzienniku nie ma karmienia, pojawia się karta „Karmienie 06:07–06:23?”. **Dodaj karmienie** otwiera formularz z tą godziną, **To nie karmienie** chowa ją na stałe. Nic nie zapisuje się samo.
+- **Nocne karmienia (Sen):** pora pierwszego karmienia po 22:00 noc po nocy i najdłuższa przerwa między 17:00 a 11:00 — z dziennika, więc także za noce bez kamery.
+- **Uspokojenie:** ile razy po czuwaniu albo płaczu uspokoił się sam, przyszedł rodzic albo było karmienie i po ilu minutach. „Sam” i „rodzic” wymagają danych `parent` z t620; bez nich widać tylko karmienia.
+- **Ułożenie w łóżeczku:** plecy / bok / brzuch, godziny obróceń, strona głowy z 14 nocy i uwaga, gdy głowa jest w ≥ 75% po jednej stronie. Bok i brzuch pojawią się dopiero, gdy na stronie kamer oznaczysz takie zdjęcia. To pomoc, a nie alarm: obrócenie może zostać przeoczone.
+
+### 21.4. Łóżeczko na żywo, zapowiedź pobudki, alarm (8, 16, 17)
+- t620 co minutę wysyła liczby z trwającej nocy (`POST /api/live`), bez obrazu i dźwięku. Zawsze cała noc od początku, więc zgubiona wiadomość niczego nie psuje.
+- Na Starcie jest karta: „Śpi od 19:35”, „Zasypia”, „Nie śpi od…”, „Poza łóżeczkiem od…”, płacz. Urządzenie (firmware 5.8.0) pokazuje to samo na tablicy. Opóźnienie ok. 1–2 min.
+- **Może się niedługo obudzić:** z ruchu i dźwięku z ostatnich minut oraz godzin od położenia. Na prawdziwych nocach trafna w 77%, typowo 13–15 min przed pierwszym karmieniem; prawie w co czwartym przypadku fałszywa.
+- **Alarm:** 10 min bez obrazu z kamery albo bez wiadomości z t620 w godzinach nocnych → czerwona karta na stronie, napis na urządzeniu i jedna wiadomość w Telegramie (z urządzenia albo z t620, jeśli jest tam skonfigurowany). Po powrocie druga wiadomość. Gdy t620 milczy ponad 3 dni, kanał uznawany jest za wyłączony i alarmu nie ma.
+- Dopóki noc trwa, sen w statystykach pochodzi z kanału na żywo; rano zastępuje go pełna noc.
+- **Bezpieczeństwo:** `/api/live` jak reszta API nie wymaga hasła (rozdział 13).
+
+### 21.5. Wdrożenie
+1. **Strona.** Statystyki → Podsumowanie → Diagnostyka → „Aktualizacja strony” → **Aktualizuj teraz**. Gdy tego przycisku nie ma (wersja starsza niż 5.10.0), wgraj przez cPanel → Menedżer plików z gałęzi `v5`: wszystkie `*.php` z `web-php/engine/` do `panel-engine/` (także nowe `NightCore.php`, `Live.php`, `Updater.php` i podfolder `lib/`), a z `web-php/ui/` do `public_html/`: `index.html`, `indexesp.html`, `app.js`, `index.php`. Nie ruszaj `.htaccess`, `paths.php` ani `panel-data/`.
+2. Sprawdź: Diagnostyka pokazuje **5.12.0**. Noce przeliczą się same przy pierwszym wejściu.
+3. **t620:** strona kamer → Stan → „Aktualizuj teraz” (repozytorium `wiewiornik`, `INSTRUKCJA.md`). Po minucie w nocy na Starcie pojawi się karta łóżeczka.
+4. **Urządzenie:** firmware 5.8.0 (`README.md`).
+5. Gdyby coś było nie tak: „Cofnij aktualizację z …”. Dane się nie zmieniają.
+
+Sprawdzone na kopii w układzie hostingu z prawdziwym dziennikiem i nocami; sen na urządzeniu i na stronie zgodny w 3390 chwilach trwających nocy (`tools/sim5/sen_na_zywo.py`) i 820 zamkniętych (`sen_porownanie.py`). **Niesprawdzone na prawdziwych danych:** reguły używające `parent` i `position` z t620 (sprawdzone tylko na danych sztucznych) oraz rozpoznawanie boku i brzucha.

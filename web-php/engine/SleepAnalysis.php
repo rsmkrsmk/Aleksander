@@ -13,32 +13,18 @@ declare(strict_types=1);
 
 final class SleepAnalysis
 {
-    const TUNE_VERSION = 3;   // 3 (5.11.0): szacowane wpisy snu nie potwierdzaja polozenia
+    const TUNE_VERSION = 4;   // 4 (5.12.0): NightCore - trzy stany snu, wyjecia z lozeczka, dane t620 (parent, position, pose)
     const T = [
         'activeC' => 4,          // minuta aktywna: >= 4 klatki z ruchem (z 120)
-        'quietC' => 1,           // minuta spokojna: <= 1 klatka z ruchem
-        'bigM' => 60,            // duży ruch: >= 6,0% maski łóżeczka (m x10)
-        'adultM' => 60,          // ruch dorosłego: >= 6,0% maski ...
-        'adultT' => 120,         // ... albo >= 12,0% całego kadru
-        'adultMinS' => 10,       // ... przez co najmniej 10 s
-        'adultGapS' => 20,       // przerwy <= 20 s łączą ruch dorosłego w jeden
-        'placeQuietS' => 180,    // położenie = koniec ruchu dorosłego, po którym 3 min bez kolejnego
-        'settleWin' => 10,       // zaśnięcie = pierwsze 10 min ...
-        'settleMaxActive' => 2,  // ... z najwyżej 2 aktywnymi minutami i bez dużego ruchu
-        'activeLimitMin' => 60,  // godzina po położeniu bez zaśnięcia ...
-        'activeLimitPct' => 80,  // ... i >= 80% aktywnych minut = "sen aktywny, nie da się oszacować"
-        'settleSearchMin' => 120,
-        'twitch' => 3,           // pojedyncza aktywna minuta między >= 3 spokojnymi nie przerywa bloku
+        'settleC' => 12,         // uspokojenie po powrocie do łóżeczka: jak w NightCore
         'peakSepMin' => 25,      // szczyty aktywności oddalone >= 25 min
         'rhythmR' => 0.25,       // minimalna siła rytmu (autokorelacja)
         'poseThr' => 6.0,        // zmiana pozycji: różnica obrazu spokojnych bloków >= 6 (0-255)
-        'emptyThr' => 8.0,       // puste łóżeczko: różnica od wzorca < 8
-        'feedBeforeMin' => 30,   // położenie "po karmieniu": karmienie do 30 min wcześniej
+        'emptyRel' => 0.65, 'emptyDiff' => 5.0,   // puste łóżeczko: różnica od wzorca < 65% typowej dla tej nocy i o >= 5 mniejsza
         'diaryMatchMin' => 15,   // potwierdzenie dziennikiem: SEN_START w ±15 min
-        'wakeActiveMin' => 3,    // przebudzenie: epizod z >= 3 aktywnymi minutami
-        'wakeGapMin' => 5,       // aktywne minuty dzielone przerwą <= 5 min = jeden epizod
-        'finalWakeH' => 2.5,     // pobudka poranna: ruch dorosłego w ostatnich 2,5 h okna
-        'eveningUntil' => 23,    // dziennik jako zapas położenia wieczornego: SEN_START przed 23:00
+        'cryJoinS' => 180,       // płacz z przerwą do 3 min to jeden epizod
+        'cryParentMin' => 20,    // rodzic do 20 min po początku płaczu = to on uspokoił
+        'fixFrom' => 90, 'fixTo' => 690,   // stałe godziny do porównań nocy: 20:00-6:00 (minuty od 18:30)
     ];
 
     /** Wpisy dziennika jako [ts, type, ml] w zakresie [a, b], po czasie. Szacowane wpisy snu maja ml = 1.
@@ -82,147 +68,90 @@ final class SleepAnalysis
         $bin = (int)($d['bin_s'] ?? 5) ?: 5;
         if ($v2) {
             $ws = (int)$d['window']['start_ts']; $we = (int)$d['window']['end_ts'];
-            $fc = array_map('intval', $d['feat']['c']); $fm = array_map('intval', $d['feat']['m']);
-            $ft = array_map('intval', $d['feat']['t'] ?? []);
+            $fc = array_map('intval', $d['feat']['c']);
             $per = intdiv(60, $bin); $n = intdiv(count($fc), $per);
-            $c = []; $m = [];
+            $c = [];
             for ($i = 0; $i < $n; $i++) {
-                $sum = 0; $have = false; $mx = 0;
-                for ($k = $i * $per; $k < ($i + 1) * $per; $k++) {
-                    if ($fc[$k] >= 0) { $sum += $fc[$k]; $have = true; }
-                    $mx = max($mx, $fm[$k] ?? 0);
-                }
-                $c[] = $have ? $sum : -1; $m[] = $mx;
+                $sum = 0; $have = false;
+                for ($k = $i * $per; $k < ($i + 1) * $per; $k++) if ($fc[$k] >= 0) { $sum += $fc[$k]; $have = true; }
+                $c[] = $have ? $sum : -1;
             }
         } else {
             $ws = (int)round((float)($d['start_ts'] ?? 0)); $we = (int)round((float)($d['end_ts'] ?? 0));
             $c = array_map('intval', array_values((array)($d['timeline'] ?? [])));
-            $n = count($c); $m = array_fill(0, $n, 0); $fc = []; $fm = []; $ft = [];
+            $n = count($c);
         }
         $at = static fn(int $i) => $ws + 60 * $i;
         $idx = static fn(int $ts) => (int)floor(($ts - $ws) / 60);
 
-        // ---- ruch dorosłego (tylko v2: cechy co 5 s)
-        $bursts = [];
-        if ($v2) {
-            $light = [];
-            foreach ((array)($d['light'] ?? []) as $lt) $light[(int)floor(((int)$lt - $ws) / $bin)] = true;
-            $gapB = intdiv($T['adultGapS'], $bin); $cur = null;
-            foreach ($fc as $k => $cc) {
-                $big = (($fm[$k] ?? 0) >= $T['adultM'] || ($ft[$k] ?? 0) >= $T['adultT']) && empty($light[$k]);
-                if (!$big) continue;
-                if ($cur !== null && $k - $cur[1] <= $gapB + 1) { $cur[1] = $k; continue; }
-                if ($cur !== null) $bursts[] = $cur;
-                $cur = [$k, $k];
-            }
-            if ($cur !== null) $bursts[] = $cur;
-            $bursts = array_values(array_filter($bursts, static fn($b) => ($b[1] - $b[0] + 1) * $bin >= $T['adultMinS']));
-            $bursts = array_map(static fn($b) => ['start' => $ws + $b[0] * $bin, 'end' => $ws + ($b[1] + 1) * $bin], $bursts);
-        }
-
         $feeds = array_values(array_filter($diary, static fn($r) => self::isFeed($r[1])));
-        // 5.11.0: potwierdza tylko „Zasnal” z przycisku; szacunek (karmienie + 60 min) to najwyzej zapas polozenia
+        // 5.11.0: potwierdza tylko „Zasnal” z przycisku; szacunek (karmienie + 60 min) nie
         $sleepStarts = array_values(array_filter($diary, static fn($r) => $r[1] === 'SEN_START' && !self::isAutoSleep($r)));
-        $sleepGuess = array_values(array_filter($diary, static fn($r) => $r[1] === 'SEN_START' && self::isAutoSleep($r)));
 
-        // ---- położenia i zasypianie
-        $placements = []; $removals = [];
-        $emptyFrom = [];
-        foreach ((array)($d['pose']['blocks'] ?? []) as $pb) {
-            $pb = array_pad(array_map('floatval', (array)$pb), 5, 0);
-            if ($pb[3] >= 0 && $pb[3] < $T['emptyThr']) $emptyFrom[] = [(int)$pb[0], (int)$pb[1]];
+        // ---- 5.12.0: noc minuta po minucie (NightCore) z danymi t620, gdy są
+        $pose = (array)($d['pose']['blocks'] ?? []);
+        $emptyTs = self::emptyBlocks($pose);
+        $parent = self::parentVisits($d);                      // null = t620 nie wysyła (starsze noce)
+        $parMin = null;
+        if ($parent !== null) { $parMin = []; foreach ($parent as $p) for ($i = $idx($p['start']); $i <= $idx($p['end'] - 1); $i++) $parMin[$i] = true; }
+        $posn = (array)($d['position'] ?? []);
+        $clsM = array_map('intval', (array)($d['audio']['class_1min'] ?? []));
+        $core = NightCore::run([
+            'ws' => $ws, 'c' => $c, 'cls' => $clsM, 'feeds' => array_values(array_unique(array_map(static fn($r) => $r[0], $feeds))),
+            'par' => $parMin, 'pos' => !empty($posn['present']) && is_string($posn['baby_1min'] ?? null) ? $posn['baby_1min'] : null,
+            'empty' => array_map(static fn($b) => [$idx($b['start']), $idx($b['end'])], $emptyTs),
+            'placed' => $v2 ? null : 0,                         // starsze noce (v1): tylko 22-6, dziecko już leży
+        ]);
+        if (!$core['parentOk']) $parent = null;
+
+        // ---- położenia (wieczorne i powroty po wyjęciu), wyjęcia, poranna pobudka
+        $placements = []; $removals = []; $out = []; $main = null;
+        if ($core['placed'] !== null) {
+            $main = ['placedAt' => $at($core['placed']), 'settledAt' => $core['settled'] !== null ? $at($core['settled']) : null,
+                     'minutes' => $core['settled'] !== null ? $core['settled'] - $core['placed'] : null, 'status' => $core['status'],
+                     'source' => $core['src'], 'confirmed' => false, 'kind' => 'wieczorne', 'afterFeedAt' => null];
+            foreach ($sleepStarts as $r) if (abs($r[0] - $main['placedAt']) <= $T['diaryMatchMin'] * 60) $main['confirmed'] = true;
+            if ($v2) $placements[] = $main; else $main = null;
         }
-        foreach ($bursts as $j => $b) {
-            $next = $bursts[$j + 1]['start'] ?? PHP_INT_MAX;
-            if ($next - $b['end'] < $T['placeQuietS']) continue;
-            // wyjęcie z łóżeczka (nie położenie): karmienie z dziennika między tym a następnym ruchem dorosłego
-            // albo puste łóżeczko (wzorzec) zaraz po nim
-            $out = false;
-            foreach ($feeds as $r) if ($r[0] >= $b['end'] - 600 && $r[0] < min($next, $b['end'] + 3 * 3600)) { $out = true; break; }
-            foreach ($emptyFrom as [$es, $ee]) if ($es >= $b['end'] && $es - $b['end'] <= 600) { $out = true; break; }
-            if ($out && $next !== PHP_INT_MAX) { $removals[] = ['at' => $b['start'], 'kind' => 'karmienie']; continue; }
-            // ostatni ruch dorosłego nad ranem = wyjęcie po pobudce
-            if ($next === PHP_INT_MAX && $b['start'] >= $we - $T['finalWakeH'] * 3600 && $j > 0) { $removals[] = ['at' => $b['start'], 'kind' => 'pobudka']; continue; }
-            $placements[] = self::settle($b['end'], $next, 'wykryte', $c, $m, $ws, $n);
-        }
-        $hasEvening = false;
-        foreach ($placements as $p) if ($p['status'] !== 'przerwane') { $hasEvening = true; break; }
-        if (!$hasEvening) {
-            foreach (array_merge($sleepStarts, $sleepGuess) as $r) {
-                $hr = (int)date('G', $r[0]);
-                if ($r[0] < $ws || $hr < 12 || $hr >= $T['eveningUntil']) continue;
-                $next = PHP_INT_MAX;
-                foreach ($bursts as $b) if ($b['start'] > $r[0]) { $next = $b['start']; break; }
-                array_unshift($placements, self::settle($r[0], $next, self::isAutoSleep($r) ? 'szacunek' : 'dziennik', $c, $m, $ws, $n));
-                break;
+        foreach ($core['away'] as [$a, $b, $fm, $t6]) {
+            $removals[] = ['at' => $at($a), 'kind' => 'karmienie'];
+            $out[] = ['from' => $at($a), 'to' => $b !== null ? $at($b) : $we, 'back' => $b !== null, 'feedAt' => $fm !== null ? $at($fm) : null, 't620' => $t6];
+            if ($b === null) continue;
+            $set = null;                                        // uspokojenie po powrocie: 10 min z najwyżej 2 minutami ruchu
+            for ($k = $b; $k + 10 <= $n && $k <= $b + 60 && $set === null; $k++) {
+                $q = 0; for ($i = $k; $i < $k + 10; $i++) if ($c[$i] >= $T['settleC']) $q++;
+                if ($q <= 2 && max(array_slice($c, $k, 10)) < 40) $set = $k;
             }
+            $placements[] = ['placedAt' => $at($b), 'settledAt' => $set !== null ? $at($set) : null, 'minutes' => $set !== null ? $set - $b : null,
+                             'status' => $set !== null ? 'ok' : 'niepewne', 'source' => 'wykryte', 'confirmed' => false, 'kind' => 'po-karmieniu', 'afterFeedAt' => $fm !== null ? $at($fm) : null];
         }
-        $first = true;
-        foreach ($placements as &$p) {
-            $p['confirmed'] = false;
-            foreach ($sleepStarts as $r) if (abs($r[0] - $p['placedAt']) <= $T['diaryMatchMin'] * 60) $p['confirmed'] = true;
-            $fed = null;
-            foreach ($feeds as $r) if ($r[0] <= $p['placedAt'] && $p['placedAt'] - $r[0] <= $T['feedBeforeMin'] * 60) $fed = $r[0];
-            if ($p['status'] === 'przerwane') $p['kind'] = 'przerwane';
-            elseif ($first) { $p['kind'] = 'wieczorne'; $first = false; }
-            else $p['kind'] = $fed !== null ? 'po-karmieniu' : 'nocne';
-            $p['afterFeedAt'] = $fed;
-        }
-        unset($p);
-        $main = null;
-        foreach ($placements as $p) if ($p['kind'] === 'wieczorne') { $main = $p; break; }
+        if ($core['morning'] !== null) $removals[] = ['at' => $at($core['morning']), 'kind' => 'pobudka'];
 
-        // ---- poza łóżeczkiem (od wyjęcia do karmienia do kolejnego położenia): te minuty nie liczą się do snu
-        $out = [];
-        foreach ($removals as $r) {
-            if ($r['kind'] !== 'karmienie') continue;
-            $back = $we;
-            foreach ($placements as $p) if ($p['placedAt'] > $r['at']) { $back = $p['placedAt']; break; }
-            $out[] = ['from' => $r['at'], 'to' => $back];
-            for ($i = max(0, $idx($r['at'])); $i < min($n, $idx($back)); $i++) $c[$i] = -1;
-        }
-
-        // ---- okres snu
-        $firstPresent = 0; while ($firstPresent < $n && $c[$firstPresent] < 0) $firstPresent++;
-        $sleepStart = $main ? ($main['settledAt'] ?? $main['placedAt']) : ($v2 ? $at($firstPresent) : $ws);
-        $sleepEnd = $we;   // koniec snu = wyjęcie po porannej pobudce (ostatni ruch dorosłego), inaczej koniec okna
-        foreach ($removals as $r) if ($r['kind'] === 'pobudka' && $r['at'] > $sleepStart) $sleepEnd = $r['at'];
-        $s0 = max(0, $idx($sleepStart)); $s1 = min($n, max($s0, $idx($sleepEnd)));
+        // ---- okres snu i stany minut: s spokojny, n niespokojny (sen), w czuwanie, o poza łóżeczkiem, z zasypianie, - brak danych
+        $s0 = $core['sleepFrom'] ?? 0; $s1 = $core['sleepTo'] ?? $n; $state = $core['state'];
+        $sleepStart = $at($s0); $sleepEnd = $at($s1);
+        $cnt = static fn(string $ch, int $a = 0, ?int $b = null): int => $b !== null && $b <= $a ? 0 : substr_count(substr($state, $a, $b === null ? null : $b - $a), $ch);
+        $quietTotal = $cnt('s'); $restless = $cnt('n'); $awake = $cnt('w');
 
         // ---- spokojne bloki
-        $q = [];
-        for ($i = $s0; $i < $s1; $i++) $q[$i] = $c[$i] >= 0 && $c[$i] <= $T['quietC'];
-        $tw = $T['twitch']; $q2 = $q;
-        for ($i = $s0; $i < $s1; $i++) {
-            if ($q[$i] || $c[$i] < 0) continue;
-            $ok = true;
-            for ($k = 1; $k <= $tw && $ok; $k++) $ok = !empty($q[$i - $k]) && !empty($q[$i + $k]);
-            if ($ok) $q2[$i] = true;
-        }
-        $blocks = []; $run = null; $quietTotal = 0;
-        for ($i = $s0; $i <= $s1; $i++) {
-            $isQ = $i < $s1 && !empty($q2[$i]);
-            if ($isQ) { $quietTotal++; if ($run === null) $run = $i; continue; }
-            if ($run !== null) { $blocks[] = ['start' => $at($run), 'min' => $i - $run]; $run = null; }
-        }
+        $blockList = static function (int $a, int $b) use ($state, $at): array {
+            $o = []; $run = null;
+            for ($i = $a; $i <= $b; $i++) {
+                if ($i < $b && $state[$i] === 's') { $run ??= $i; continue; }
+                if ($run !== null) { $o[] = ['start' => $at($run), 'min' => $i - $run]; $run = null; }
+            }
+            return $o;
+        };
+        $blocks = $blockList($s0, $s1);
         $sorted = $blocks; usort($sorted, static fn($a, $b) => $b['min'] <=> $a['min']);
         $mid = (int)(($sleepStart + $sleepEnd) / 2);
         $half1 = 0; $half2 = 0;
         foreach ($blocks as $b) { if ($b['start'] < $mid) $half1 = max($half1, $b['min']); else $half2 = max($half2, $b['min']); }
 
-        // ---- przebudzenia (epizody aktywnych minut w okresie snu)
-        $wakes = []; $ep = null; $gap = 0;
-        for ($i = $s0; $i < $s1; $i++) {
-            $act = $c[$i] >= $T['activeC'];
-            if ($act) {
-                if ($ep !== null && $gap <= $T['wakeGapMin']) { $ep['to'] = $i; $ep['act']++; }
-                else { if ($ep !== null) $wakes[] = $ep; $ep = ['from' => $i, 'to' => $i, 'act' => 1]; }
-                $gap = 0;
-            } else $gap++;
-        }
-        if ($ep !== null) $wakes[] = $ep;
-        $wakes = array_values(array_filter($wakes, static fn($e) => $e['act'] >= $T['wakeActiveMin']));
-        $wakeList = array_map(static fn($e) => ['start' => $at($e['from']), 'min' => $e['to'] - $e['from'] + 1, 'activeMin' => $e['act']], $wakes);
+        // ---- czuwanie: dziecko rusza się prawie bez przerwy (samo poruszanie się przez sen to nadal sen)
+        $wakeList = array_map(static fn($w) => ['start' => $at($w[0]), 'min' => $w[1] - $w[0], 'activeMin' => $w[1] - $w[0], 'end' => $w[2], 'react' => $w[3]], $core['wakes']);
+        // minuty poza łóżeczkiem nie liczą się do rytmu i kobierca
+        for ($i = 0; $i < $n; $i++) if ($state[$i] === 'o' || ($core['morning'] !== null && $i >= $core['morning'])) $c[$i] = -1;
 
         // ---- rytm: aktywność co 5 min, szczyty, autokorelacja co 10 min
         $a5 = []; for ($i = 0; $i + 5 <= $n; $i += 5) { $s = 0; for ($k = $i; $k < $i + 5; $k++) $s += max(0, $c[$k]); $a5[] = $s; }
@@ -259,22 +188,20 @@ final class SleepAnalysis
         $firstMove = null; $lastMove = null;
         for ($i = $s0; $i < $s1; $i++) if ($c[$i] >= $T['activeC']) { $firstMove ??= $at($i); $lastMove = $at($i); }
 
-        // ---- kobierzec: 30-min komórki od 18:30 do 06:00 (23), wartość = aktywne minuty, -1 = brak danych
-        $carpet = array_fill(0, 23, -1);
+        // ---- kobierzec: 30-min komórki od 18:30 do 08:00 (27, do 5.11.0 było 23 do 06:00), wartość = aktywne minuty, -1 = brak danych
+        $carpet = array_fill(0, self::CARPET_CELLS, -1);
         for ($i = 0; $i < $n; $i++) {
             if ($c[$i] < 0) continue;
             $mod = ((int)date('G', $at($i)) * 60 + (int)date('i', $at($i)) - 1110 + 1440) % 1440;
-            $cell = intdiv($mod, 30); if ($cell >= 23) continue;
+            $cell = intdiv($mod, 30); if ($cell >= self::CARPET_CELLS) continue;
             $carpet[$cell] = max(0, $carpet[$cell]) + ($c[$i] >= $T['activeC'] ? 1 : 0);
         }
 
         // ---- zmiany pozycji i puste łóżeczko
-        $pose = (array)($d['pose']['blocks'] ?? []);
-        $changes = []; $empty = [];
+        $changes = [];
         foreach ($pose as $k => $b) {
             [$bs, $be, $sp, $se, $lt] = array_pad(array_map('floatval', (array)$b), 5, 0);
             if ($k > 0 && $sp >= $T['poseThr'] && !$lt) $changes[] = ['at' => (int)$bs, 'score' => $sp];
-            if ($se >= 0 && $se < $T['emptyThr']) $empty[] = ['start' => (int)$bs, 'end' => (int)$be];
         }
 
         // ---- strefy
@@ -300,17 +227,18 @@ final class SleepAnalysis
             $ev = [];
             foreach ((array)($au['events'] ?? []) as $e) {
                 $s = (int)($e['start_ts'] ?? 0); $en = (int)($e['end_ts'] ?? $s);
-                $parent = false;
-                foreach ($bursts as $b) if ($s <= $b['end'] + 30 && $en >= $b['start'] - 30) { $parent = true; break; }
+                $by = false; $st = $state[max(0, min($n - 1, $idx($s)))] ?? '.';
+                foreach ($parent ?? [] as $b) if ($s <= $b['end'] + 30 && $en >= $b['start'] - 30) { $by = true; break; }
+                // przed położeniem, poza łóżeczkiem i po pobudce mikrofon słyszy pokój, nie noc dziecka
                 $ev[] = ['start' => $s, 'dur' => (int)($e['dur_s'] ?? 0), 'kind' => (string)($e['kind'] ?? ''),
-                         'db' => (float)($e['max_db'] ?? 0), 'parent' => $parent];
+                         'db' => (float)($e['max_db'] ?? 0), 'parent' => $by, 'in' => $st !== 'o' && $st !== '.'];
             }
-            $cry = array_values(array_filter($ev, static fn($e) => $e['kind'] === 'placz' && !$e['parent']));
+            $cry = array_values(array_filter($ev, static fn($e) => $e['kind'] === 'placz' && !$e['parent'] && $e['in']));
             $audio += [
                 'events' => $ev,
-                'cryCount' => count($cry),
+                'cryCount' => self::episodes($cry, $T['cryJoinS']),
                 'cryMin' => round(array_sum(array_column($cry, 'dur')) / 60, 1),
-                'voiceCount' => count(array_filter($ev, static fn($e) => $e['kind'] === 'glos')),
+                'voiceCount' => count(array_filter($ev, static fn($e) => $e['kind'] === 'glos' && $e['in'])),
                 'firstCry' => $cry ? $cry[0]['start'] : null,
                 'level' => array_map('intval', (array)($au['level_1min'] ?? [])),
                 'cls' => array_map('intval', (array)($au['class_1min'] ?? [])),
@@ -318,18 +246,32 @@ final class SleepAnalysis
             ];
         }
 
+        // ---- uspokajanie (9): jak skończyło się każde czuwanie i każdy płacz w łóżeczku
+        $soothe = self::soothe($wakeList, $audio['events'] ?? [], $parent, $out, $sleepStart, $sleepEnd, $T);
+
+        // ---- te same wskaźniki w stałych godzinach 20:00-6:00: porównanie nocy nie zależy od tego, jak długo pracuje kamera
+        $fa = max($s0, $T['fixFrom'] - self::winOffset($ws)); $fb = min($s1, $T['fixTo'] - self::winOffset($ws));
+        $fx = null;
+        if ($fb - $fa >= 240) {
+            $bl = $blockList($fa, $fb); $as = $cnt('s', $fa, $fb) + $cnt('n', $fa, $fb);
+            $cryFx = 0; foreach ($audio['events'] ?? [] as $e) if ($e['kind'] === 'placz' && !$e['parent'] && $e['in'] && $e['start'] >= $at($fa) && $e['start'] < $at($fb)) $cryFx += $e['dur'];
+            $fx = ['quietMin' => $cnt('s', $fa, $fb), 'asleepMin' => $as, 'awakeMin' => $cnt('w', $fa, $fb), 'calmPct' => $as ? round($cnt('s', $fa, $fb) / $as * 100, 1) : null,
+                   'wakes' => count(array_filter($core['wakes'], static fn($w) => $w[0] >= $fa && $w[0] < $fb)),
+                   'longestBlock' => $bl ? max(array_column($bl, 'min')) : 0, 'cryMin' => $audio['present'] ? round($cryFx / 60, 1) : null];
+        }
+
         $onsetOk = $main && $main['status'] === 'ok';
         return [
             'tune' => self::TUNE_VERSION, 'v2' => $v2,
             'windowStart' => $ws, 'windowEnd' => $we,
-            'placements' => $placements, 'removals' => $removals, 'outOfCrib' => $out, 'bursts' => $bursts,
+            'placements' => $placements, 'removals' => $removals, 'outOfCrib' => $out, 'parent' => $parent,
             'onset' => $main ? [
                 'placedAt' => $main['placedAt'], 'settledAt' => $main['settledAt'], 'minutes' => $main['minutes'],
                 'status' => $main['status'], 'source' => $main['source'], 'confirmed' => $main['confirmed'],
                 'class' => $onsetOk ? ($main['minutes'] < 10 ? 'szybko' : ($main['minutes'] <= 30 ? 'normalnie' : 'długo')) : null,
             ] : null,
-            'sleepStart' => $sleepStart, 'sleepEnd' => $sleepEnd, 'sleepMin' => intdiv(max(0, $sleepEnd - $sleepStart), 60),
-            'quietMin' => $quietTotal,
+            'sleepStart' => $sleepStart, 'sleepEnd' => $sleepEnd, 'sleepMin' => $quietTotal + $restless,
+            'quietMin' => $quietTotal, 'restlessMin' => $restless, 'awakeMin' => $awake, 'state' => $state, 'fx' => $fx, 'soothe' => $soothe,
             'blocks' => array_slice($sorted, 0, 3), 'blockHalf1' => $half1, 'blockHalf2' => $half2,
             'longestBlock' => $sorted[0]['min'] ?? 0,
             'blocks30' => count(array_filter($blocks, static fn($b) => $b['min'] >= 30)),
@@ -340,56 +282,108 @@ final class SleepAnalysis
             'carpet' => $carpet,
             'cMin' => $c,          // klatki z ruchem w każdej minucie okna (-1 = brak danych / poza łóżeczkiem)
             'positions' => ['changes' => $changes, 'count' => count($changes), 'blocks' => count($pose),
-                            'empty' => $empty, 'emptyRef' => !empty($d['pose']['empty_ref'])],
+                            'empty' => $emptyTs, 'emptyRef' => !empty($d['pose']['empty_ref'])],
+            'lie' => self::lie($posn),
             'zones' => $zones,
             'audio' => $audio,
             'weather' => $d['weather'] ?? null,
         ];
     }
 
-    /** Zasypianie od położenia `placed` do najbliższego ruchu dorosłego `next`. */
-    private static function settle(int $placed, int $next, string $source, array $c, array $m, int $ws, int $n): array
+    const CARPET_CELLS = 27;
+
+    /** Ile minut po 18:30 zaczyna się okno (stałe godziny 20:00-6:00 liczone są od 18:30). */
+    private static function winOffset(int $ws): int
     {
-        $T = self::T;
-        $p = max(0, (int)ceil(($placed - $ws) / 60));
-        $limit = $next === PHP_INT_MAX ? $n : min($n, (int)floor(($next - $ws) / 60));
-        $res = ['placedAt' => $placed, 'settledAt' => null, 'minutes' => null, 'status' => 'niepewne', 'source' => $source];
-        $checkedActive = false;
-        for ($k = $p; $k <= $p + $T['settleSearchMin']; $k++) {
-            // godzina od położenia bez zaśnięcia: gdy prawie cały czas ruch - "sen aktywny, nie da się oszacować"
-            if (!$checkedActive && $k > $p + $T['activeLimitMin'] - $T['settleWin']) {
-                $checkedActive = true;
-                if (self::activeShare($c, $p, $n) >= $T['activeLimitPct']) { $res['status'] = 'aktywny'; return $res; }
-            }
-            if ($k + $T['settleWin'] > $limit) {
-                if ($limit < $n && $k + $T['settleWin'] <= $p + $T['activeLimitMin']) $res['status'] = 'przerwane';
-                break;
-            }
-            $ok = true; $act = 0;
-            for ($i = $k; $i < $k + $T['settleWin']; $i++) {
-                if ($c[$i] < 0 || $m[$i] >= $T['bigM']) { $ok = false; break; }
-                if ($c[$i] >= $T['activeC']) $act++;
-            }
-            if ($ok && $act <= $T['settleMaxActive']) {
-                $res['settledAt'] = $ws + 60 * $k;
-                $res['minutes'] = max(0, (int)round(($res['settledAt'] - $placed) / 60));
-                $res['status'] = 'ok';
-                return $res;
-            }
-        }
-        if ($res['status'] === 'przerwane') return $res;
-        if (self::activeShare($c, $p, $n) >= $T['activeLimitPct']) $res['status'] = 'aktywny';
-        return $res;
+        return ((int)date('G', $ws) * 60 + (int)date('i', $ws) - 1110 + 1440) % 1440;
     }
 
-    /** % aktywnych minut w godzinie od minuty $p (0, gdy danych mniej niż pół godziny). */
-    private static function activeShare(array $c, int $p, int $n): float
+    /** Puste łóżeczko wg wzorca: próg względny (jak w zapisywacz.py na t620), bo różnica zależy od oświetlenia i wzorca. */
+    public static function emptyBlocks(array $pose): array
     {
-        $T = self::T; $act = 0; $have = 0;
-        for ($i = $p; $i < min($n, $p + $T['activeLimitMin']); $i++) {
-            if ($c[$i] < 0) continue;
-            $have++; if ($c[$i] >= $T['activeC']) $act++;
+        $bl = [];
+        foreach ($pose as $b) { $b = array_pad(array_map('floatval', (array)$b), 5, 0); if ($b[3] >= 0 && $b[1] > $b[0]) $bl[] = $b; }
+        if (count($bl) < 4) return [];
+        $v = array_column($bl, 3); sort($v); $med = $v[intdiv(count($v), 2)];
+        $e = array_values(array_filter($bl, static fn($b) => $b[3] < self::T['emptyRel'] * $med && $med - $b[3] >= self::T['emptyDiff']));
+        if (count($e) > count($bl) / 2) return [];
+        return array_map(static fn($b) => ['start' => (int)$b[0], 'end' => (int)$b[1]], $e);
+    }
+
+    /** Wizyty rodzica przy łóżeczku z t620 (`parent` = początki przedziałów po 5 s): [{start,end}], przerwy do 60 s łączone. */
+    public static function parentVisits(array $d): ?array
+    {
+        if (!array_key_exists('parent', $d) || !is_array($d['parent'])) return null;
+        $p = array_map('intval', $d['parent']); sort($p);
+        $out = [];
+        foreach ($p as $t) {
+            $k = count($out) - 1;
+            if ($k >= 0 && $t - $out[$k]['end'] <= 60) $out[$k]['end'] = $t + 5; else $out[] = ['start' => $t, 'end' => $t + 5];
         }
-        return $have >= $T['activeLimitMin'] / 2 ? $act / $have * 100 : 0.0;
+        return $out;
+    }
+
+    /** Liczba epizodów: zdarzenia z przerwą do $gap s to jeden epizod. */
+    private static function episodes(array $ev, int $gap): int
+    {
+        $n = 0; $end = null;
+        foreach ($ev as $e) { if ($end === null || $e['start'] - $end > $gap) $n++; $end = max($end ?? 0, $e['start'] + $e['dur']); }
+        return $n;
+    }
+
+    /** Jak skończyły się czuwania i płacz: samo (bez rodzica), rodzic przy łóżeczku, karmienie. Bez danych o rodzicu
+     *  wiadomo tylko, co skończyło się karmieniem. react = minuty od początku do rodzica. */
+    private static function soothe(array $wakes, array $events, ?array $parent, array $out, int $from, int $to, array $T): array
+    {
+        $r = ['known' => $parent !== null, 'self' => 0, 'parent' => 0, 'feed' => 0, 'selfMin' => null, 'reactMin' => null, 'list' => []];
+        $items = [];
+        foreach ($wakes as $w) $items[] = ['start' => $w['start'], 'end' => $w['start'] + 60 * $w['min'], 'kind' => 'czuwanie', 'how' => $w['end'], 'react' => $w['react']];
+        $cur = null; $cries = [];
+        foreach ($events as $e) {
+            if ($e['kind'] !== 'placz' || !$e['in'] || $e['start'] < $from || $e['start'] > $to) continue;
+            if ($cur !== null && $e['start'] - $cur['end'] <= $T['cryJoinS']) $cur['end'] = max($cur['end'], $e['start'] + $e['dur']);
+            else { if ($cur !== null) $cries[] = $cur; $cur = ['start' => $e['start'], 'end' => $e['start'] + $e['dur']]; }
+        }
+        if ($cur !== null) $cries[] = $cur;
+        foreach ($cries as $c) {
+            foreach ($items as $w) if ($c['start'] <= $w['end'] + 120 && $c['end'] >= $w['start'] - 120) continue 2;   // płacz w trakcie czuwania już jest
+            $how = $parent !== null ? 'samo' : null; $react = null;
+            foreach ($out as $o) if ($o['from'] >= $c['start'] - 60 && $o['from'] - $c['end'] <= 600) { $how = 'karmienie'; $react = max(0, intdiv($o['from'] - $c['start'], 60)); break; }
+            if ($how !== 'karmienie') foreach ($parent ?? [] as $p) if ($p['end'] >= $c['start'] && $p['start'] <= min($c['end'] + 180, $c['start'] + $T['cryParentMin'] * 60)) {
+                $how = 'rodzic'; $react = max(0, intdiv($p['start'] - $c['start'], 60)); break;
+            }
+            $items[] = ['start' => $c['start'], 'end' => $c['end'], 'kind' => 'placz', 'how' => $how, 'react' => $react];
+        }
+        usort($items, static fn($a, $b) => $a['start'] <=> $b['start']);
+        $sm = []; $rm = [];
+        foreach ($items as $i) {
+            $min = max(1, (int)ceil(($i['end'] - $i['start']) / 60));
+            if ($i['how'] === 'samo') { $r['self']++; $sm[] = $min; }
+            elseif ($i['how'] === 'rodzic') { $r['parent']++; $rm[] = $i['react']; }
+            elseif ($i['how'] === 'karmienie') { $r['feed']++; $rm[] = $i['react']; }
+            $r['list'][] = ['start' => $i['start'], 'min' => $min, 'kind' => $i['kind'], 'how' => $i['how'], 'react' => $i['react']];
+        }
+        if ($sm) $r['selfMin'] = (int)round(SleepStats::median($sm));
+        if ($rm) $r['reactMin'] = (int)round(SleepStats::median($rm));
+        return $r;
+    }
+
+    /** Ułożenie dziecka z t620 (pozycja1.py): strona głowy L/P i (od 1.2027) plecy / bok / brzuch. */
+    private static function lie(array $p): ?array
+    {
+        if (empty($p['present'])) return null;
+        $pct = (array)($p['side_pct'] ?? []); $sv = (string)($p['side_1min'] ?? '');
+        $l = substr_count($sv, 'L'); $r = substr_count($sv, 'P');
+        $o = ['L' => $l + $r >= 30 ? (int)round($l / ($l + $r) * 100) : null, 'P' => $l + $r >= 30 ? 100 - (int)round($l / ($l + $r) * 100) : null,
+              'sideMin' => $l + $r, 'turns' => count((array)($p['turns'] ?? [])), 'segs' => array_slice((array)($p['side_segs'] ?? []), 0, 200),
+              'acc' => $p['model']['side']['acc'] ?? null, 'back' => null, 'flank' => null, 'belly' => null, 'lieAt' => []];
+        $lv = (string)($p['lie_1min'] ?? '');
+        if ($lv !== '') {
+            $b = substr_count($lv, 'p'); $f = substr_count($lv, 'b'); $x = substr_count($lv, 'x');
+            if ($b + $f + $x >= 30) $o = ['back' => $b, 'flank' => $f, 'belly' => $x] + $o;
+            $o['lieAt'] = array_slice((array)($p['lie_events'] ?? []), 0, 40);
+            $o['novel'] = (int)($p['novel'] ?? 0);
+        }
+        return $o;
     }
 }

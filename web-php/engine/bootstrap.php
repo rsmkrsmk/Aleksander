@@ -13,8 +13,10 @@ require_once __DIR__ . '/Repository.php';
 require_once __DIR__ . '/CsvRepository.php';
 require_once __DIR__ . '/MysqlRepository.php';
 require_once __DIR__ . '/SleepNights.php';
+require_once __DIR__ . '/NightCore.php';
 require_once __DIR__ . '/SleepAnalysis.php';
 require_once __DIR__ . '/SleepStats.php';
+require_once __DIR__ . '/Live.php';
 
 function make_repository(): Repository
 {

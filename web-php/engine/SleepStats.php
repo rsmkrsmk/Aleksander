@@ -10,15 +10,19 @@ declare(strict_types=1);
 
 final class SleepStats
 {
-    /** Próg pokazania zmiany tydzień do tygodnia (różnica średnich) i czy więcej = lepiej. */
+    /** Próg pokazania zmiany tydzień do tygodnia (różnica średnich) i czy więcej = lepiej.
+     *  5.12.0: wskaźniki snu liczone są w stałych godzinach 20:00-6:00 (SleepAnalysis: fx), więc wydłużenie pracy
+     *  kamery (18.11 do 8:00) nie udaje poprawy; karmienia są z dziennika. */
     const WEEK_METRICS = [
-        'quietH' => ['label' => 'Spokojny sen', 'unit' => 'h', 'thr' => 0.3, 'better' => 1, 'dec' => 1],
-        'longestBlock' => ['label' => 'Najdłuższy blok', 'unit' => 'min', 'thr' => 15, 'better' => 1, 'dec' => 0],
-        'settleMin' => ['label' => 'Zasypianie', 'unit' => 'min', 'thr' => 5, 'better' => -1, 'dec' => 0],
-        'wakeCount' => ['label' => 'Przebudzenia', 'unit' => '', 'thr' => 0.7, 'better' => -1, 'dec' => 1],
-        'firstWakeClock' => ['label' => 'Pierwsze przebudzenie', 'unit' => 'clock', 'thr' => 20, 'better' => 1, 'dec' => 0],
-        'cryMin' => ['label' => 'Płacz', 'unit' => 'min', 'thr' => 3, 'better' => -1, 'dec' => 1],
+        'fastH' => ['label' => 'Najdłuższa przerwa w karmieniu', 'unit' => 'h', 'thr' => 0.5, 'better' => 1, 'dec' => 1],
+        'firstFeedClock' => ['label' => 'Pierwsze nocne karmienie', 'unit' => 'clock', 'thr' => 20, 'better' => 1, 'dec' => 0],
         'nightFeeds' => ['label' => 'Karmienia w nocy', 'unit' => '', 'thr' => 0.5, 'better' => -1, 'dec' => 1],
+        'calmPct' => ['label' => 'Spokojna część snu', 'unit' => '%', 'thr' => 3, 'better' => 1, 'dec' => 0],
+        'longestBlock' => ['label' => 'Najdłuższy blok bez ruchu', 'unit' => 'min', 'thr' => 15, 'better' => 1, 'dec' => 0],
+        'settleMin' => ['label' => 'Zasypianie', 'unit' => 'min', 'thr' => 5, 'better' => -1, 'dec' => 0],
+        'wakeCount' => ['label' => 'Wybudzenia', 'unit' => '', 'thr' => 0.7, 'better' => -1, 'dec' => 1],
+        'awakeMin' => ['label' => 'Czuwanie w łóżeczku', 'unit' => 'min', 'thr' => 8, 'better' => -1, 'dec' => 0],
+        'cryMin' => ['label' => 'Płacz', 'unit' => 'min', 'thr' => 3, 'better' => -1, 'dec' => 1],
         'positions' => ['label' => 'Zmiany pozycji', 'unit' => '', 'thr' => 1.5, 'better' => 0, 'dec' => 1],
     ];
     const MIN_WEEK_NIGHTS = 4;
@@ -52,13 +56,10 @@ final class SleepStats
         return $out;
     }
 
-    /** Wybudzenie, od ilu minut ciągłego ruchu odejmujemy je od snu (krótsze poruszenia to nadal sen). */
-    const CAM_WAKE_MIN = 10;
-
     /**
      * 5.11.0: sen wg kamery dla Domain::sleepSessions — tylko pełne noce z dobrym pokryciem i rozpoznanym położeniem.
-     * Sen = od zaśnięcia do porannego wyjęcia (albo końca pracy kamery o 6:00), bez czasu poza łóżeczkiem
-     * i bez wybudzeń trwających co najmniej 10 minut. Wynik trzymany w analiza/sen.json (podpis = pliki nocy + wpisy).
+     * Sen = od zaśnięcia do porannego wyjęcia (albo końca pracy kamery), bez czasu poza łóżeczkiem i bez czuwania
+     * (5.12.0: samo poruszanie się przez sen nie jest wybudzeniem - w 5.11.0 zaniżało to sen o połowę). Wynik trzymany w analiza/sen.json (podpis = pliki nocy + wpisy).
      */
     public static function cameraSleep(array $entries, int $days = 400): array
     {
@@ -89,6 +90,15 @@ final class SleepStats
         }
     }
 
+    /** cameraSleep + noc, która właśnie trwa (kanał na żywo z t620). */
+    public static function cameraSleepNow(array $entries, int $now, int $days = 400): array
+    {
+        $cam = self::cameraSleep($entries, $days);
+        $live = Live::night($now);
+        if ($live !== null) $cam[] = $live;
+        return $cam;
+    }
+
     /** Sen jednej nocy: ['night','placed','end','known','segs'] albo null, gdy nocy nie da się użyć. */
     public static function camNight(array $a): ?array
     {
@@ -100,7 +110,7 @@ final class SleepStats
         foreach ((array)$a['removals'] as $r) if ($r['kind'] === 'pobudka' && (int)$r['at'] === $to) $known = true;
         $cut = [];
         foreach ((array)$a['outOfCrib'] as $o) $cut[] = [(int)$o['from'], (int)$o['to']];
-        foreach ((array)$a['wakes'] as $w) if ($w['min'] >= self::CAM_WAKE_MIN) $cut[] = [(int)$w['start'], (int)$w['start'] + 60 * (int)$w['min']];
+        foreach ((array)$a['wakes'] as $w) $cut[] = [(int)$w['start'], (int)$w['start'] + 60 * (int)$w['min']];
         sort($cut);
         $segs = []; $cur = $from;
         foreach ($cut as [$x, $y]) {
@@ -158,7 +168,12 @@ final class SleepStats
             if ($o > 0) $nap += min(240, intdiv($o, 60));
         }
         $w = (array)($a['weather'] ?? []);
+        // 5.12.0: pierwsze karmienie po 22:00 i najdłuższa przerwa w karmieniu nocą (z dziennika)
+        $f = [];
+        foreach ($diary as [$ts, $type]) if (SleepAnalysis::isFeed($type)) $f[intdiv($ts, 60) * 60] = true;
+        $ng = self::nightGaps(array_keys($f), $base);
         return [
+            'firstFeedClock' => $ng['first'] !== null ? (int)round(($ng['first'] - $base - 1110 * 60) / 60) : null, 'fastH' => $ng['fastH'],
             'bath' => $bath !== null, 'bathAt' => $bath,
             'feeds24' => count($feeds24), 'feedsEvening' => count($feedsEve), 'nightFeeds' => count($feedsNight),
             'daySleepMin' => $nap,
@@ -167,23 +182,94 @@ final class SleepStats
         ];
     }
 
+    /** Nocne karmienia jednej doby: pierwsze między 22:00 a 9:00 i najdłuższa przerwa między karmieniami od 17:00 do 11:00 (h). */
+    public static function nightGaps(array $feeds, int $base): array
+    {
+        sort($feeds); $first = null; $prev = null; $gap = 0; $n = 0; $from = null;
+        foreach ($feeds as $t) {
+            if ($t < $base + 17 * 3600 || $t > $base + 35 * 3600) continue;
+            if ($first === null && $t >= $base + 22 * 3600 && $t <= $base + 33 * 3600) $first = $t;
+            if ($prev !== null && $t - $prev > $gap) { $gap = $t - $prev; $from = $prev; }
+            $prev = $t; $n++;
+        }
+        // ponad 16 h to brak wpisów, a nie przerwa w karmieniu
+        return ['first' => $first, 'fastH' => $n >= 2 && $gap <= 16 * 3600 ? round($gap / 3600, 2) : null, 'from' => $from];
+    }
+
     /** Wartości do trendu i wpływu dnia (null = brak). */
     public static function values(array $a): array
     {
         $ok = ($a['onset']['status'] ?? '') === 'ok';
         $fw = $a['firstWake'] ?? null;
-        $complete = !empty($a['metrics']['complete']) && ($a['metrics']['rating'] ?? '') !== 'brak-danych';
-        if (!$complete) return [];
+        if (!self::usable($a)) return [];
+        $fx = $a['fx'] ?? null;
         return [
-            'quietH' => round($a['quietMin'] / 60, 2),
-            'longestBlock' => $a['longestBlock'],
+            'quietH' => $fx ? round($fx['quietMin'] / 60, 2) : null,
+            'calmPct' => $fx['calmPct'] ?? null,
+            'longestBlock' => $fx['longestBlock'] ?? null,
             'settleMin' => $ok ? $a['onset']['minutes'] : null,
-            'wakeCount' => $a['wakeCount'],
+            'wakeCount' => $fx['wakes'] ?? null, 'awakeMin' => $fx['awakeMin'] ?? null,
             'firstWakeClock' => $fw ? ((int)date('G', $fw) * 60 + (int)date('i', $fw) - 1110 + 1440) % 1440 : null,
-            'cryMin' => $a['audio']['present'] ? $a['audio']['cryMin'] : null,
-            'nightFeeds' => $a['day']['nightFeeds'],
+            'cryMin' => $fx['cryMin'] ?? null,
+            'nightFeeds' => $a['day']['nightFeeds'], 'firstFeedClock' => $a['day']['firstFeedClock'], 'fastH' => $a['day']['fastH'],
             'positions' => $a['v2'] ? $a['positions']['count'] : null,
         ];
+    }
+
+    /** Czy noc nadaje się do porównań (pełna i kamera widziała większość nocy). */
+    public static function usable(array $a): bool
+    {
+        return !empty($a['metrics']['complete']) && ($a['metrics']['rating'] ?? '') !== 'brak-danych';
+    }
+
+    /* ---------------- ocena nocy (2): względem własnych ostatnich 14 nocy ---------------- */
+
+    const RATE_NIGHTS = 14, RATE_MIN = 5;
+    /** wskaźnik => [waga, znak (1 = więcej lepiej), najmniejszy rozrzut, żeby drobna różnica nie zmieniała oceny] */
+    const RATE_BY = ['calmPct' => [1.0, 1, 3.0], 'awakeMin' => [1.0, -1, 10.0], 'wakes' => [0.5, -1, 1.5], 'cryMin' => [0.5, -1, 3.0]];
+
+    /**
+     * Dopisuje ocenę do analiz (od najstarszej): spokojna = spokojniejsza niż zwykle, umiarkowana = typowa,
+     * niespokojna = mniej spokojna niż zwykle (nazwy kluczy bez zmian: czyta je też starszy firmware).
+     * Do 5.11.0 progi były stałe i 60 z 60 prawdziwych nocy miało ocenę „niespokojna”.
+     */
+    public static function rate(array $all): array
+    {
+        $hist = [];
+        foreach ($all as $k => $a) {
+            $all[$k]['vsUsual'] = null;
+            if (!self::usable($a) || empty($a['fx'])) continue;
+            $prev = array_slice($hist, -self::RATE_NIGHTS);
+            $all[$k]['metrics']['rating'] = 'umiarkowana';
+            if (count($prev) >= self::RATE_MIN) {
+                $sum = 0.0; $w = 0.0; $why = [];
+                foreach (self::RATE_BY as $m => [$wt, $sign, $floor]) {
+                    $x = $a['fx'][$m] ?? null; if ($x === null) continue;
+                    $v = array_values(array_filter(array_column($prev, $m), static fn($q) => $q !== null));
+                    if (count($v) < self::RATE_MIN) continue;
+                    $med = self::median($v); $mad = self::median(array_map(static fn($q) => abs($q - $med), $v));
+                    $z = max(-3.0, min(3.0, $sign * ($x - $med) / max($floor, 1.4826 * $mad)));
+                    $sum += $wt * $z; $w += $wt; $why[$m] = ['v' => $x, 'med' => round($med, 1)];
+                }
+                $score = $w > 0 ? $sum / $w : 0.0;
+                $all[$k]['metrics']['rating'] = $score >= 0.6 ? 'spokojna' : ($score <= -0.6 ? 'niespokojna' : 'umiarkowana');
+                $all[$k]['vsUsual'] = ['score' => round($score, 2), 'n' => count($prev), 'by' => $why];
+            }
+            $hist[] = $a['fx'];
+        }
+        return $all;
+    }
+
+    /** Analizy ostatnich $days nocy z oceną (wczytuje 14 wcześniejszych nocy do porównania); $only = jedna noc. */
+    public static function rated(array $entries, int $days = 400, ?string $only = null): array
+    {
+        if ($only !== null) {
+            $names = array_keys(self::nightFiles(100000)); $names = array_slice(array_values(array_filter($names, static fn($n) => $n <= $only)), -(self::RATE_NIGHTS + 4));
+            $all = []; foreach ($names as $n) $all += self::analyses($entries, 1, $n);
+            $all = self::rate($all);
+            return isset($all[$only]) ? [$only => $all[$only]] : [];
+        }
+        return array_slice(self::rate(self::analyses($entries, $days + self::RATE_NIGHTS + 4)), -max(1, $days), null, true);
     }
 
     /** Skrót nocy dla listy, /api/status i urządzenia. */
@@ -191,28 +277,31 @@ final class SleepStats
     {
         $m = $a['metrics'];
         return [
-            'night' => $a['night'], 'rating' => $m['rating'], 'quietPct' => $m['quietPct'],
+            'night' => $a['night'], 'rating' => $m['rating'],
+            // 5.12.0: spokojna część snu (dawniej: minuty bez ruchu w całym oknie, także przed położeniem)
+            'quietPct' => $a['sleepMin'] > 0 ? round($a['quietMin'] / $a['sleepMin'] * 100, 1) : $m['quietPct'],
             'complete' => $m['complete'],
             'settleMin' => $a['onset']['minutes'] ?? null, 'settleStatus' => $a['onset']['status'] ?? null,
             'settleClass' => $a['onset']['class'] ?? null,
             'placedAt' => $a['onset']['placedAt'] ?? null, 'settledAt' => $a['onset']['settledAt'] ?? null,
             'longestBlock' => $a['longestBlock'], 'quietMin' => $a['quietMin'], 'sleepMin' => $a['sleepMin'],
-            'wakeCount' => $a['wakeCount'], 'positions' => $a['v2'] ? $a['positions']['count'] : null,
+            'awakeMin' => $a['awakeMin'], 'restlessMin' => $a['restlessMin'], 'wakeCount' => $a['wakeCount'], 'positions' => $a['v2'] ? $a['positions']['count'] : null,
             'cryMin' => $a['audio']['present'] ? $a['audio']['cryMin'] : null,
             'cryCount' => $a['audio']['present'] ? $a['audio']['cryCount'] : null,
             'cycleMin' => $a['rhythm']['cycleMin'], 'tempNight' => $a['day']['tempNight'],
+            'vsUsual' => $a['vsUsual'] ?? null,   // zagnieżdżone, więc OSTATNIE: urządzenie czyta camNight do pierwszej klamry „}”
         ];
     }
 
     /** Skrót dla urządzenia ESP32 (widok "Noc z kamery" na karcie Sen): płaski obiekt z samymi
      *  liczbami i krótkimi tekstami, bo firmware czyta go prostym wyszukiwaniem kluczy.
-     *  strip: 23 znaki = pół godziny od 18:30 do 06:00: '-' brak danych, 'o' poza łóżeczkiem,
-     *  '0'..'9' ruch (minuty z ruchem / 2, maks. 9); cry: 23 znaki '0'/'1' (płacz w tym półgodzinie);
+     *  strip: 27 znaków (5.12.0; wcześniej 23 do 06:00) = pół godziny od 18:30 do 08:00: '-' brak danych, 'o' poza łóżeczkiem,
+     *  '0'..'9' ruch (minuty z ruchem / 2, maks. 9); cry: 27 znaków '0'/'1' (płacz w tym półgodzinie);
      *  wk: do 7 ostatnich nocy "d.mm:zasypianie:spokój_h*10:ocena" rozdzielone ';'
-     *  (zasypianie -1 brak, -2 sen aktywny; ocena 1 spokojna, 2 umiarkowana, 3 niespokojna, 4 mało danych). */
+     *  (zasypianie -1 brak, -2 sen aktywny; ocena 1 spokojniejsza niż zwykle, 2 typowa, 3 mniej spokojna, 4 mało danych). */
     public static function device(array $entries, ?array $an16 = null): ?array
     {
-        $all = array_values($an16 ?? self::analyses($entries, 16));
+        $all = array_values($an16 ?? self::rated($entries, 16));
         $done = array_values(array_filter($all, static fn($a) => !empty($a['metrics']['complete'])));
         if (!$done) return null;
         $a = $done[count($done) - 1];
@@ -222,15 +311,15 @@ final class SleepStats
 
         $strip = '';
         foreach ($a['carpet'] as $v) $strip .= $v < 0 ? '-' : (string)min(9, (int)ceil($v / 2));
-        $outMin = array_fill(0, 23, 0);
+        $cells = SleepAnalysis::CARPET_CELLS; $outMin = array_fill(0, $cells, 0);
         foreach ((array)$a['outOfCrib'] as $o) {
-            for ($t = (int)$o['from']; $t < (int)$o['to']; $t += 60) { $k = $cell($t); if ($k < 23) $outMin[$k]++; }
+            for ($t = (int)$o['from']; $t < (int)$o['to']; $t += 60) { $k = $cell($t); if ($k < $cells) $outMin[$k]++; }
         }
         foreach ($outMin as $k => $m) if ($m >= 10) $strip[$k] = 'o';
-        $cry = str_repeat('0', 23);
+        $cry = str_repeat('0', $cells);
         if (!empty($a['audio']['present'])) foreach ($a['audio']['events'] as $e) {
-            if ($e['kind'] !== 'placz' || $e['parent']) continue;
-            $k = $cell($e['start']); if ($k < 23) $cry[$k] = '1';
+            if ($e['kind'] !== 'placz' || $e['parent'] || !$e['in']) continue;
+            $k = $cell($e['start']); if ($k < $cells) $cry[$k] = '1';
         }
 
         // ostatnie 7 nocy i porównanie z 7 wcześniejszymi
@@ -265,7 +354,8 @@ final class SleepStats
             'settleStatus' => $on['status'] ?? '', 'settleMin' => ($on['status'] ?? '') === 'ok' ? (int)$on['minutes'] : -1,
             'placed' => $hm($on['placedAt'] ?? null), 'settled' => $hm($on['settledAt'] ?? null),
             'sleepFrom' => $hm($a['sleepStart']), 'sleepTo' => $hm($a['sleepEnd']),
-            'quietPct' => (int)round($a['metrics']['quietPct'] ?? 0), 'longestBlock' => (int)$a['longestBlock'],
+            'quietPct' => (int)round(self::brief($a)['quietPct'] ?? 0), 'longestBlock' => (int)$a['longestBlock'],
+            'sleepMin' => (int)$a['sleepMin'], 'awakeMin' => (int)$a['awakeMin'],
             'wakeCount' => (int)$a['wakeCount'],
             'cryCount' => !empty($a['audio']['present']) ? (int)$a['audio']['cryCount'] : -1,
             'strip' => $strip, 'cry' => $cry, 'wk' => $wk, 'cmp' => $cmp,
@@ -291,11 +381,11 @@ final class SleepStats
         return $out;
     }
 
-    const STATS_VERSION = 3;   // zmiana sposobu liczenia stats() unieważnia pamięć
+    const STATS_VERSION = 4;   // zmiana sposobu liczenia stats() unieważnia pamięć
 
     private static function computeStats(array $entries, int $days): array
     {
-        $all = self::analyses($entries, $days);
+        $all = self::rated($entries, $days);
         $nights = array_values($all);
         $last = null;
         for ($i = count($nights) - 1; $i >= 0; $i--) if (!empty($nights[$i]['metrics']['complete'])) { $last = $nights[$i]; break; }
@@ -304,7 +394,8 @@ final class SleepStats
         // seria nocy
         $series = [];
         foreach ($nights as $a) $series[] = ['night' => $a['night'], 'v' => self::values($a), 'rating' => $a['metrics']['rating'],
-                                             'carpet' => $a['carpet'], 'day' => $a['day']];
+                                             'carpet' => $a['carpet'], 'day' => $a['day'],
+                                             'side' => $a['lie']['L'] ?? null, 'lie' => isset($a['lie']['back']) ? [$a['lie']['back'], $a['lie']['flank'], $a['lie']['belly']] : null];
 
         // tygodnie (ISO, poniedziałek-niedziela wg daty wieczoru)
         $weeks = [];
@@ -346,16 +437,72 @@ final class SleepStats
             'weekMetrics' => self::WEEK_METRICS,
             'series' => $series,
             'influence' => self::influence($series),
+            'feeds' => self::feedNights($entries, 120),
             'nights' => count($nights),
             'tune' => SleepAnalysis::TUNE_VERSION,
         ];
+    }
+
+    /** Pora pierwszego nocnego karmienia i najdłuższa przerwa noc po nocy — z dziennika, także sprzed kamery (7). */
+    private static function feedNights(array $entries, int $days): array
+    {
+        $all = [];
+        foreach ($entries as $e) if (SleepAnalysis::isFeed((string)$e['type'])) { $t = Domain::ts((string)$e['date'], (string)$e['time']); if ($t !== null) $all[$t] = true; }
+        $all = array_keys($all); sort($all); $out = []; $n = count($all); $j = 0;
+        for ($d = $days; $d >= 1; $d--) {
+            $night = date('Y-m-d', strtotime("-$d day")); $base = strtotime($night . ' 00:00');
+            while ($j < $n && $all[$j] < $base + 17 * 3600) $j++;
+            $f = []; for ($k = $j; $k < $n && $all[$k] <= $base + 35 * 3600; $k++) $f[] = $all[$k];
+            if (count($f) < 2) continue;
+            $g = self::nightGaps($f, $base);
+            if ($g['fastH'] === null) continue;
+            $out[] = ['night' => $night, 'first' => $g['first'] !== null ? (int)round(($g['first'] - $base) / 60) - 1110 : null, 'fastH' => $g['fastH']];
+        }
+        return $out;
     }
 
     private static function lastView(array $a): array
     {
         return self::brief($a) + ['blocks' => $a['blocks'], 'blockHalf1' => $a['blockHalf1'], 'blockHalf2' => $a['blockHalf2'],
             'firstWake' => $a['firstWake'], 'rhythmR' => $a['rhythm']['r'], 'day' => $a['day'], 'v2' => $a['v2'],
-            'audioPresent' => $a['audio']['present'], 'weather' => $a['weather']];
+            'audioPresent' => $a['audio']['present'], 'weather' => $a['weather'],
+            'soothe' => array_diff_key($a['soothe'], ['list' => 1]), 'lie' => $a['lie'] !== null ? array_diff_key($a['lie'], ['segs' => 1]) : null];
+    }
+
+    /* ---------------- karmienia widziane przez kamerę (6) ---------------- */
+
+    private static function dismissedFile(): string { return self::cacheDir() . '/nie_karmienia.json'; }
+    private static function dismissed(): array
+    {
+        $d = is_file(self::dismissedFile()) ? json_decode((string)file_get_contents(self::dismissedFile()), true) : null;
+        return is_array($d) ? array_map('intval', $d) : [];
+    }
+
+    /** Wyjęcia z łóżeczka (>= 8 min, z powrotem) z ostatnich 2 nocy, przy których nie ma karmienia w dzienniku ani odrzucenia. */
+    public static function feedSuggestions(array $entries): array
+    {
+        try {
+            $no = self::dismissed(); $out = [];
+            foreach (self::analyses($entries, 2) as $night => $a) {
+                if (time() - strtotime($night . ' 12:00') > 3 * 86400) continue;
+                foreach ($a['outOfCrib'] as $o) {
+                    if ($o['feedAt'] !== null || !$o['back'] || $o['to'] - $o['from'] < 480) continue;
+                    foreach ($no as $t) if (abs($t - $o['from']) <= 300) continue 2;
+                    $out[] = ['night' => $night, 'from' => $o['from'], 'to' => $o['to'], 'min' => intdiv($o['to'] - $o['from'], 60)];
+                }
+            }
+            return $out;
+        } catch (Throwable $e) {
+            error_log('feedSuggestions: ' . $e->getMessage());
+            return [];
+        }
+    }
+
+    public static function dismissFeed(int $from): bool
+    {
+        $d = self::dismissed(); $d[] = $from;
+        if (!is_dir(self::cacheDir()) && !@mkdir(self::cacheDir(), 0775, true)) return false;
+        return CsvRepository::atomicWrite(self::dismissedFile(), (string)json_encode(array_slice(array_values(array_unique($d)), -200)));
     }
 
     /* ---------------- wpływ dnia na noc ---------------- */

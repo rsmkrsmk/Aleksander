@@ -15,7 +15,7 @@ echo "Dane   (PANEL_DATA_DIR):   " . PANEL_DATA_DIR . "\n";
 echo "PHP: " . PHP_VERSION . ' (' . PHP_SAPI . ")\n\n";
 
 $need = [
-    'api.php' => ['sleep-sessions', 'Wersja 5.11.0+ (sen z kamery, bezpieczne zapisy)'],
+    'api.php' => ['cam-feed-dismiss', 'Wersja 5.12.0+ (kanał na żywo, karmienia z kamery)'],
     'Updater.php' => ['const VERSION', 'Aktualizacja z GitHuba (5.10.0+)'],
     'ReportMailer.php' => ['przerwana przez serwer', 'Próby wysyłki liczone przed startem (5.11.0+)'],
     'Report.php' => ['function context', 'Szybkie raporty (5.11.0+)'],
@@ -25,8 +25,10 @@ $need = [
     'CsvRepository.php' => ['appendMany', 'Zapis kilku wierszy naraz, kopie dzienne (5.11.0+)'],
     'Repository.php' => ['appendMany', 'Interfejs zapisu (5.11.0+)'],
     'MysqlRepository.php' => ['appendMany', 'Interfejs zapisu (5.11.0+)'],
-    'SleepStats.php' => ['cameraSleep', 'Sen wg kamery (5.11.0+)'],
-    'SleepAnalysis.php' => ['isAutoSleep', 'Szacunki oddzielone od przycisków (5.11.0+)'],
+    'SleepStats.php' => ['feedSuggestions', 'Porównanie z własnymi nocami, karmienia (5.12.0+)'],
+    'SleepAnalysis.php' => ['NightCore', 'Trzy stany nocy (5.12.0+)'],
+    'NightCore.php' => ['class NightCore', 'Reguły nocy: położenie, sen, czuwanie (5.12.0+)'],
+    'Live.php' => ['class Live', 'Łóżeczko na żywo i alarm (5.12.0+)'],
     'config.php' => ['SLEEP_AUTO_MARK', 'Ustawienia 5.11.0+'],
     'Domain.php' => ['sleepSessions', 'Jedne sesje snu dla całej strony (5.11.0+)'],
 ];
