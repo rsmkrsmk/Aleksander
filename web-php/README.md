@@ -803,7 +803,7 @@ Każda minuta od położenia do rana ma jeden stan:
 
 - **Położenie:** pierwszy silny ruch wieczorem, chyba że późniejszy jest wyraźnie (1,5×) silniejszy. Gdy t620 widzi, od której minuty łóżeczko jest zajęte, liczy się ta minuta.
 - **Dane z t620** (`parent`, `position`) mają pierwszeństwo przed zgadywaniem z ruchu, o ile są wiarygodne („rodzic” w najwyżej 20% minut).
-- **Puste łóżeczko:** próg nie jest już stały (8), tylko względem spokojnych obrazów z danej nocy; t620 dodatkowo uczy się progu z Twoich etykiet.
+- **Puste łóżeczko:** próg nie jest już stały (8), tylko względem spokojnych obrazów z danej nocy; t620 liczy swój próg na żywo z 7 ostatnich nocy.
 - Wynik na prawdziwych nocach: 68 z 69 nocnych karmień z dziennika ma swoje wyjęcie, z samego obrazu 43 z 69. Zasypianie typowo 11 min, czuwanie 13 min, spokojna część snu 58%.
 
 ### 21.2. Ocena i trendy (2, 5)
